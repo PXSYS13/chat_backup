@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -620,6 +621,290 @@ def test_playwright_live_ui_and_zero_external_network(live_server: ChatBKServer,
         page.wait_for_selector(".guide-card svg", timeout=5000)
         assert page.locator(".guide-card svg").count() == 3
 
+        browser.close()
+
+    assert external_requests == [], f"Обнаружены внешние сетевые запросы: {external_requests}"
+    assert page_errors == [], f"Ошибки JS на странице: {page_errors}"
+    assert console_errors == [], f"Ошибки в консоли браузера: {console_errors}"
+
+
+# ---------------------------------------------------------------------------
+# Интеграционные и браузерные тесты Wi-Fi Phone QR Transfer
+# ---------------------------------------------------------------------------
+
+
+def test_phone_transfer_api_end_to_end_import_and_stop(live_server: ChatBKServer) -> None:
+    # 1. Изначально приём с телефона выключен
+    st0, status0 = _http_json(f"{live_server.url}/api/phone/status")
+    assert st0 == 200
+    assert status0["active"] is False
+    assert status0["url"] is None
+    assert status0["qr_svg"] is None
+    assert isinstance(status0["interfaces"], list)
+    assert isinstance(status0["uploads"], list)
+
+    # 2. Включаем приём -> получаем валидный URL и QR SVG
+    st1, started = _http_json(
+        f"{live_server.url}/api/phone/start",
+        method="POST",
+        payload={"ttl_seconds": 300},
+    )
+    assert st1 == 200
+    assert started["active"] is True
+    assert isinstance(started["qr_svg"], str) and started["qr_svg"].lstrip().startswith("<svg")
+    assert started["ip"]
+    assert isinstance(started["port"], int) and started["port"] > 0
+    assert started["url"]
+    parsed_url = urllib.parse.urlsplit(started["url"])
+    assert parsed_url.scheme == "http"
+    assert parsed_url.hostname == started["ip"]
+    assert parsed_url.port == started["port"]
+    assert re.fullmatch(r"/phone/[A-Za-z0-9_-]{8,}", parsed_url.path)
+
+    # 3. Выбор IP: невалидный IP -> 400, валидный IP -> 200 и обновлённый URL/QR
+    bad_st, _ = _http_json(
+        f"{live_server.url}/api/phone/select-ip",
+        method="POST",
+        payload={"ip": "not-an-ip"},
+    )
+    assert bad_st == 400
+
+    sel_st, selected = _http_json(
+        f"{live_server.url}/api/phone/select-ip",
+        method="POST",
+        payload={"ip": "127.0.0.1"},
+    )
+    assert sel_st == 200
+    assert selected["active"] is True
+    assert selected["ip"] == "127.0.0.1"
+    assert selected["url"].startswith(f"http://127.0.0.1:{selected['port']}/phone/")
+    assert isinstance(selected["qr_svg"], str) and selected["qr_svg"].lstrip().startswith("<svg")
+
+    # 4. Загружаем реальный WhatsApp .zip фикстуры через временный телефонный сервер (/init -> /chunk -> /finish)
+    phone_base = f"http://127.0.0.1:{selected['port']}{parsed_url.path}"
+    zip_bytes = WA_IOS_ZIP.read_bytes()
+    chunk_split = max(1, len(zip_bytes) // 2)
+    chunks = [zip_bytes[:chunk_split], zip_bytes[chunk_split:]]
+
+    init_st, init_data = _http_json(
+        f"{phone_base}/init",
+        method="POST",
+        payload={
+            "filename": WA_IOS_ZIP.name,
+            "size": len(zip_bytes),
+            "total_chunks": len(chunks),
+        },
+    )
+    assert init_st == 200
+    upload_id = init_data["upload_id"]
+    assert upload_id
+
+    for idx, chunk in enumerate(chunks):
+        q = urllib.parse.urlencode({"upload_id": upload_id, "index": idx})
+        ch_st, _, ch_raw = _http_request(
+            f"{phone_base}/chunk?{q}",
+            method="POST",
+            data=chunk,
+            headers={"Content-Type": "application/octet-stream", "Content-Length": str(len(chunk))},
+        )
+        assert ch_st == 200
+        ch_json = json.loads(ch_raw.decode("utf-8"))
+        assert ch_json.get("ok") is True
+
+    fin_st, fin_data = _http_json(
+        f"{phone_base}/finish",
+        method="POST",
+        payload={"upload_id": upload_id},
+    )
+    assert fin_st == 200
+    assert fin_data.get("ok") is True
+
+    # Ждём завершения импорта в /api/phone/status
+    deadline = time.time() + 15.0
+    upload_entry: dict[str, Any] | None = None
+    while time.time() < deadline:
+        st_poll, poll_data = _http_json(f"{live_server.url}/api/phone/status")
+        assert st_poll == 200
+        found = next((u for u in poll_data["uploads"] if u.get("upload_id") == upload_id), None)
+        if found and found.get("done"):
+            upload_entry = found
+            break
+        time.sleep(0.05)
+
+    assert upload_entry is not None, "Импорт загрузки с телефона не завершился вовремя"
+    assert upload_entry["error"] is None
+    assert upload_entry["result"]["added"] > 0
+
+    # Проверяем, что чат появился в основном десктопном API /api/chats
+    chats_st, chats_data = _http_json(f"{live_server.url}/api/chats")
+    assert chats_st == 200
+    assert len(chats_data["chats"]) >= 1
+    assert any(c["message_count"] > 0 and "whatsapp" in c["sources"] for c in chats_data["chats"])
+
+    # 5. Останавливаем приём -> active=False и порт телефонного сервера закрыт
+    phone_port = int(selected["port"])
+    stop_st, stopped = _http_json(f"{live_server.url}/api/phone/stop", method="POST")
+    assert stop_st == 200
+    assert stopped["active"] is False
+
+    # Порт временного сервера больше не принимает соединения
+    with pytest.raises(OSError):
+        with socket.create_connection(("127.0.0.1", phone_port), timeout=1.0):
+            pass
+
+
+def test_server_shutdown_stops_active_phone_transfer(tmp_path: Path) -> None:
+    srv = create_server(data_dir=tmp_path / "shutdown_phone", host="127.0.0.1", port=0)
+    srv.start_background()
+    try:
+        st, started = _http_json(f"{srv.url}/api/phone/start", method="POST", payload={})
+        assert st == 200
+        assert started["active"] is True
+        phone_port = int(started["port"])
+    finally:
+        srv.shutdown()
+
+    assert srv.phone_transfer.get_status()["active"] is False
+    with pytest.raises(OSError):
+        with socket.create_connection(("127.0.0.1", phone_port), timeout=1.0):
+            pass
+
+
+def test_playwright_phone_qr_modal_and_mobile_page(live_server: ChatBKServer, tmp_path: Path) -> None:
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    # Предзагрузим один чат, чтобы фон за модалкой выглядел как живое рабочее окно
+    st_imp, r_imp = _http_json(
+        f"{live_server.url}/api/import/path",
+        method="POST",
+        payload={"path": str(WA_ANDROID_RU)},
+    )
+    assert st_imp == 200
+    assert _poll_import_job(live_server.url, r_imp["job_id"])["error"] is None
+
+    external_requests: list[str] = []
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+
+    def _attach_guards(pg: Any) -> None:
+        def _on_request(req: Any) -> None:
+            url = str(req.url)
+            if url.startswith(("data:", "blob:")):
+                return
+            host = urllib.parse.urlsplit(url).hostname
+            if host not in ("127.0.0.1", "localhost"):
+                external_requests.append(url)
+
+        pg.on("request", _on_request)
+        pg.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+        pg.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    with playwright_sync.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+
+        # 1. Десктопное окно: открываем «С телефона (QR)»
+        desktop_ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+        page = desktop_ctx.new_page()
+        _attach_guards(page)
+
+        page.goto(live_server.url, wait_until="networkidle")
+        page.wait_for_selector("#btn-open-phone", timeout=10000)
+
+        page.click("#btn-open-phone")
+        page.wait_for_selector("#modal-phone:not(.hidden)", timeout=10000)
+        page.wait_for_selector("#phone-qr-container svg", timeout=10000)
+
+        phone_url = page.locator("#phone-url-input").input_value()
+        assert "/phone/" in phone_url
+        assert "Осталось" in page.locator("#phone-countdown").inner_text()
+        assert page.locator("#phone-ip-select option").count() >= 1
+        page.wait_for_timeout(250)
+
+        # Скриншот десктопного QR-модального окна
+        qr_shot_env = os.environ.get("CHATBK_PHONE_QR_SCREENSHOT")
+        qr_shot_path = Path(qr_shot_env) if qr_shot_env else (tmp_path / "ui_phone_qr_modal.png")
+        qr_shot_path.parent.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(qr_shot_path), full_page=False)
+        assert qr_shot_path.is_file() and qr_shot_path.stat().st_size > 10_000
+
+        # Проверяем, что карточка QR остаётся белой в тёмной теме
+        page.evaluate("() => document.documentElement.setAttribute('data-theme', 'dark')")
+        qr_bg = page.evaluate("() => getComputedStyle(document.querySelector('.phone-qr-card')).backgroundColor")
+        assert qr_bg == "rgb(255, 255, 255)"
+        page.evaluate("() => document.documentElement.setAttribute('data-theme', 'light')")
+
+        # Проверяем живое отображение входящей загрузки и автообновление списка чатов в UI
+        parsed = urllib.parse.urlsplit(phone_url)
+        mobile_local_url = f"http://127.0.0.1:{parsed.port}{parsed.path}"
+        initial_chats_count = page.locator(".chat-item").count()
+        zip_bytes = WA_IOS_ZIP.read_bytes()
+        st_in, init_d = _http_json(
+            f"{mobile_local_url}/init",
+            method="POST",
+            payload={"filename": WA_IOS_ZIP.name, "size": len(zip_bytes), "total_chunks": 1},
+        )
+        assert st_in == 200
+        q_ch = urllib.parse.urlencode({"upload_id": init_d["upload_id"], "index": 0})
+        st_ch, _, _ = _http_request(
+            f"{mobile_local_url}/chunk?{q_ch}",
+            method="POST",
+            data=zip_bytes,
+            headers={"Content-Type": "application/octet-stream", "Content-Length": str(len(zip_bytes))},
+        )
+        assert st_ch == 200
+        st_fi, _ = _http_json(
+            f"{mobile_local_url}/finish",
+            method="POST",
+            payload={"upload_id": init_d["upload_id"]},
+        )
+        assert st_fi == 200
+
+        page.wait_for_selector("#phone-uploads-list .phone-upload-card.done", timeout=10000)
+        page.wait_for_function(
+            f"() => document.querySelectorAll('.chat-item').length > {initial_chats_count}",
+            timeout=10000,
+        )
+
+        # Закрываем модалку -> в боковой панели остаётся активная плашка
+        page.click("#modal-phone button[data-close-modal='modal-phone']")
+        page.wait_for_selector("#phone-active-pill:not(.hidden)", timeout=5000)
+        assert "Приём с телефона активен" in page.locator("#phone-pill-text").inner_text()
+
+        # Повторное открытие по плашке возвращает то же окно с тем же URL
+        page.click("#btn-phone-pill-open")
+        page.wait_for_selector("#modal-phone:not(.hidden)", timeout=5000)
+        assert page.locator("#phone-url-input").input_value() == phone_url
+        page.click("#modal-phone button[data-close-modal='modal-phone']")
+
+        # 2. Мобильная страница загрузки на вьюпорте 390x844
+        mobile_ctx = browser.new_context(
+            viewport={"width": 390, "height": 844},
+            is_mobile=True,
+            has_touch=True,
+        )
+        mobile_page = mobile_ctx.new_page()
+        _attach_guards(mobile_page)
+
+        mobile_page.goto(mobile_local_url, wait_until="networkidle")
+        mobile_page.wait_for_selector("input[type='file']", state="attached", timeout=10000)
+        assert "Чат БК" in mobile_page.content()
+
+        mob_shot_env = os.environ.get("CHATBK_PHONE_MOBILE_SCREENSHOT")
+        mob_shot_path = Path(mob_shot_env) if mob_shot_env else (tmp_path / "phone_upload_mobile.png")
+        mob_shot_path.parent.mkdir(parents=True, exist_ok=True)
+        mobile_page.screenshot(path=str(mob_shot_path), full_page=False)
+        assert mob_shot_path.is_file() and mob_shot_path.stat().st_size > 5_000
+
+        mobile_ctx.close()
+
+        # 3. Останавливаем приём через кнопку «Стоп» на боковой плашке
+        page.click("#btn-phone-pill-stop")
+        page.wait_for_selector("#phone-active-pill.hidden", state="attached", timeout=10000)
+        st_after, data_after = _http_json(f"{live_server.url}/api/phone/status")
+        assert st_after == 200
+        assert data_after["active"] is False
+
+        desktop_ctx.close()
         browser.close()
 
     assert external_requests == [], f"Обнаружены внешние сетевые запросы: {external_requests}"

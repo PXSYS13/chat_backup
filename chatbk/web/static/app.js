@@ -46,6 +46,15 @@
     dragDepth: 0,
     mergeSelectedIds: new Set(),
     mergeAuthors: [],
+    phoneStatus: null,
+    phonePollTimer: null,
+    phoneCountdownTimer: null,
+    phoneExpiresIn: 0,
+    phoneLastQrSvg: null,
+    phoneLastInterfacesKey: "",
+    phoneHandledUploads: new Set(),
+    phoneBusy: false,
+    phoneWasActive: false,
   };
 
   // --- Быстрый доступ к DOM ---
@@ -2380,6 +2389,421 @@
   }
 
   // ==========================================================================
+  // ЗАГРУЗКА С ТЕЛЕФОНА ПО WI-FI (QR-КОД И ЖИВОЙ СТАТУС)
+  // ==========================================================================
+
+  function formatCountdownMMSS(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds || 0)));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+
+  function renderPhoneQrSvg(svgText) {
+    const container = $("phone-qr-container");
+    const raw = typeof svgText === "string" ? svgText.trim() : "";
+    if (!raw || !raw.startsWith("<svg")) {
+      state.phoneLastQrSvg = null;
+      container.innerHTML = `<div class="phone-qr-placeholder">Нажмите «Включить приём», чтобы показать QR-код</div>`;
+      return;
+    }
+    if (raw === state.phoneLastQrSvg && container.querySelector("svg")) {
+      return;
+    }
+    try {
+      const parsed = new DOMParser().parseFromString(raw, "image/svg+xml");
+      const svgEl = parsed.documentElement;
+      if (
+        !svgEl ||
+        svgEl.tagName.toLowerCase() !== "svg" ||
+        parsed.querySelector("parsererror") ||
+        parsed.querySelector("script")
+      ) {
+        state.phoneLastQrSvg = null;
+        container.innerHTML = `<div class="phone-qr-placeholder">Не удалось отобразить QR-код</div>`;
+        return;
+      }
+      container.replaceChildren(document.importNode(svgEl, true));
+      state.phoneLastQrSvg = raw;
+    } catch {
+      state.phoneLastQrSvg = null;
+      container.innerHTML = `<div class="phone-qr-placeholder">Не удалось отобразить QR-код</div>`;
+    }
+  }
+
+  function updatePhoneCountdownUi() {
+    const mmss = formatCountdownMMSS(state.phoneExpiresIn);
+    $("phone-countdown").textContent = `Осталось ${mmss}`;
+    $("phone-pill-text").textContent = `Приём с телефона активен • ${mmss}`;
+  }
+
+  function stopPhoneTimers() {
+    clearTimeout(state.phonePollTimer);
+    state.phonePollTimer = null;
+    clearInterval(state.phoneCountdownTimer);
+    state.phoneCountdownTimer = null;
+  }
+
+  function schedulePhonePolling() {
+    clearTimeout(state.phonePollTimer);
+    if (!state.phoneStatus?.active) return;
+    const modalOpen = !$("modal-phone").classList.contains("hidden");
+    const delay = modalOpen ? 1200 : 2500;
+    state.phonePollTimer = setTimeout(() => {
+      pollPhoneStatus(false);
+    }, delay);
+  }
+
+  function ensurePhoneTimers(active) {
+    if (!active) {
+      stopPhoneTimers();
+      return;
+    }
+    if (!state.phoneCountdownTimer) {
+      state.phoneCountdownTimer = setInterval(() => {
+        if (state.phoneExpiresIn > 0) {
+          state.phoneExpiresIn -= 1;
+          updatePhoneCountdownUi();
+        }
+      }, 1000);
+    }
+    schedulePhonePolling();
+  }
+
+  function renderPhoneInterfaces(interfaces, selectedIp, active) {
+    const select = $("phone-ip-select");
+    const list = Array.isArray(interfaces) ? interfaces : [];
+    const listKey = list
+      .map((i) => `${i.ip}|${i.interface || ""}|${Boolean(i.is_virtual)}|${Boolean(i.is_preferred)}`)
+      .join(";;");
+
+    if (listKey !== state.phoneLastInterfacesKey || select.options.length === 0) {
+      if (list.length === 0) {
+        select.innerHTML = selectedIp
+          ? `<option value="${escapeHtml(selectedIp)}">${escapeHtml(selectedIp)} — Текущий адрес</option>`
+          : `<option value="">Сетевые интерфейсы не найдены</option>`;
+      } else {
+        select.innerHTML = list
+          .map((iface) => {
+            const ip = String(iface.ip || "");
+            const name = String(iface.interface || "Локальная сеть");
+            const virt = iface.is_virtual ? " (виртуальная сеть)" : "";
+            const pref = iface.is_preferred ? " • основной" : "";
+            return `<option value="${escapeHtml(ip)}">${escapeHtml(`${ip} — ${name}${virt}${pref}`)}</option>`;
+          })
+          .join("");
+      }
+      state.phoneLastInterfacesKey = listKey;
+    }
+
+    if (selectedIp && select !== document.activeElement) {
+      const hasOption = Array.from(select.options).some((opt) => opt.value === selectedIp);
+      if (hasOption) {
+        select.value = selectedIp;
+      }
+    }
+    select.disabled = !active || list.length === 0;
+  }
+
+  function renderPhoneUploads(uploads) {
+    const list = Array.isArray(uploads) ? uploads : [];
+    $("phone-uploads-count").textContent = String(list.length);
+    const container = $("phone-uploads-list");
+
+    if (list.length === 0) {
+      container.innerHTML = `
+        <div class="phone-uploads-empty">
+          Пока нет переданных файлов. Откройте ссылку на телефоне и выберите архив <code>.zip</code> или файлы экспорта.
+        </div>
+      `;
+      return;
+    }
+
+    const stageLabels = {
+      uploading: "Передача по Wi-Fi",
+      receiving: "Передача по Wi-Fi",
+      queued: "В очереди на импорт",
+      starting: "Подготовка импорта",
+      detect: "Определение формата",
+      parse: "Чтение сообщений",
+      parsing: "Чтение сообщений",
+      import: "Сохранение в архив",
+      importing: "Сохранение в архив",
+      media: "Обработка медиа",
+      done: "Готово",
+      error: "Ошибка",
+    };
+
+    container.innerHTML = list
+      .map((u) => {
+        const doneOk = Boolean(u.done) && !u.error;
+        const hasErr = Boolean(u.error);
+        const cardCls = doneOk ? "done" : hasErr ? "error" : "";
+        const recv = Number(u.received_bytes || 0);
+        const total = Number(u.total_bytes || 0);
+        const pct = Math.max(
+          0,
+          Math.min(100, Math.round(Number(u.percent ?? (total > 0 ? (recv / total) * 100 : 0))))
+        );
+        const stageText = stageLabels[u.stage] || u.stage || "Обработка";
+        const transferText =
+          total > 0
+            ? `${formatFileSize(recv) || "0 Б"} / ${formatFileSize(total)} (${pct}%)`
+            : `${pct}%`;
+        const metaText = doneOk ? "Импортировано" : hasErr ? "Ошибка" : `${stageText} • ${transferText}`;
+
+        const isImportingStage =
+          !u.done &&
+          !hasErr &&
+          ["starting", "detect", "parse", "parsing", "import", "importing", "media"].includes(String(u.stage || ""));
+
+        const progressHtml = !u.done && !hasErr
+          ? `
+            <div class="progress-track">
+              <div class="progress-bar ${isImportingStage ? "indeterminate" : ""}" style="width:${pct}%"></div>
+            </div>
+          `
+          : "";
+
+        let summaryHtml = "";
+        if (doneOk && u.result && typeof u.result === "object") {
+          const added = formatNumber(u.result.added ?? 0);
+          const dups = formatNumber(u.result.duplicates ?? 0);
+          const chatsN = formatNumber(u.result.chats ?? 0);
+          const mediaN = formatNumber(u.result.media_saved ?? 0);
+          summaryHtml = `<div class="phone-upload-summary">Чатов: ${chatsN} • Добавлено: ${added} • Дублей пропущено: ${dups} • Медиа: ${mediaN}</div>`;
+        }
+
+        const msgText = hasErr ? u.error : (u.message || "");
+        return `
+          <div class="phone-upload-card ${cardCls}">
+            <div class="phone-upload-top">
+              <span class="phone-upload-name">${escapeHtml(u.filename || "Экспорт с телефона")}</span>
+              <span class="phone-upload-meta">${escapeHtml(metaText)}</span>
+            </div>
+            ${progressHtml}
+            ${msgText ? `<div class="phone-upload-msg">${escapeHtml(msgText)}</div>` : ""}
+            ${summaryHtml}
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  async function applyPhoneStatus(st, options = {}) {
+    if (!st || typeof st !== "object") return;
+    const silent = Boolean(options.silent);
+    const prevActive = state.phoneWasActive;
+    const active = Boolean(st.active);
+
+    state.phoneStatus = st;
+    state.phoneWasActive = active;
+    state.phoneExpiresIn = active ? Math.max(0, Number(st.expires_in_sec || 0)) : 0;
+
+    // Статус-бейдж и таймер
+    const badge = $("phone-status-badge");
+    badge.classList.toggle("active", active);
+    badge.classList.toggle("inactive", !active);
+    $("phone-status-label").textContent = active ? "Приём активен" : "Приём остановлен";
+    $("phone-countdown").classList.toggle("hidden", !active);
+    $("phone-active-pill").classList.toggle("hidden", !active);
+
+    const toggleBtn = $("btn-phone-toggle");
+    if (active) {
+      toggleBtn.textContent = "Остановить приём";
+      toggleBtn.classList.remove("btn-primary");
+      toggleBtn.classList.add("btn-danger-soft");
+    } else {
+      toggleBtn.textContent = "Включить приём";
+      toggleBtn.classList.remove("btn-danger-soft");
+      toggleBtn.classList.add("btn-primary");
+    }
+
+    // QR и URL
+    renderPhoneQrSvg(active ? st.qr_svg : null);
+    $("phone-qr-caption").textContent = active
+      ? "Наведите камеру телефона на QR-код"
+      : "Приём остановлен — включите для получения нового QR-кода";
+
+    const urlInput = $("phone-url-input");
+    urlInput.value = active && st.url ? st.url : "";
+    $("btn-phone-copy").disabled = !(active && st.url);
+
+    // Сетевые интерфейсы и список загрузок
+    renderPhoneInterfaces(st.interfaces, st.ip, active);
+    renderPhoneUploads(st.uploads);
+    updatePhoneCountdownUi();
+    ensurePhoneTimers(active);
+
+    // Если сессия истекла сама по таймеру
+    if (!silent && prevActive && !active && !options.manualStop) {
+      showToast("Время приёма с телефона истекло — приём автоматически остановлен", "info");
+    }
+
+    // Обработка новых завершённых загрузок -> обновляем список чатов и показываем тост
+    let shouldRefresh = false;
+    let firstTargetId = null;
+    for (const u of Array.isArray(st.uploads) ? st.uploads : []) {
+      if (!u || !u.upload_id || !u.done) continue;
+      if (state.phoneHandledUploads.has(u.upload_id)) continue;
+      state.phoneHandledUploads.add(u.upload_id);
+      if (silent) continue;
+      if (u.error) {
+        showToast(`Ошибка приёма «${u.filename || "файл"}»: ${u.error}`, "error");
+      } else {
+        const added = formatNumber(u.result?.added ?? 0);
+        showToast(`Принято с телефона «${u.filename || "экспорт"}»: +${added} сообщений`, "success");
+        shouldRefresh = true;
+        if (!state.activeTargetId && Array.isArray(u.result?.chat_ids) && u.result.chat_ids.length > 0) {
+          firstTargetId = `c:${u.result.chat_ids[0]}`;
+        }
+      }
+    }
+
+    if (shouldRefresh) {
+      await loadChats(firstTargetId);
+    }
+  }
+
+  // Псевдоним для явного обновления списка чатов и статистики
+  async function loadChats(preferredTargetId = null) {
+    return refreshAll(preferredTargetId);
+  }
+
+  async function pollPhoneStatus(silent = false) {
+    try {
+      const st = await apiJson("/api/phone/status");
+      await applyPhoneStatus(st, { silent });
+    } catch {
+      if (!silent) {
+        stopPhoneTimers();
+      }
+    }
+  }
+
+  async function startPhoneTransfer(ip = null) {
+    if (state.phoneBusy) return;
+    state.phoneBusy = true;
+    const toggleBtn = $("btn-phone-toggle");
+    toggleBtn.disabled = true;
+    try {
+      const payload = ip ? { ip } : {};
+      const st = await apiJson("/api/phone/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      toggleBtn.disabled = false;
+      await applyPhoneStatus(st);
+    } catch (err) {
+      showToast(err.message || "Не удалось запустить приём с телефона", "error");
+    } finally {
+      state.phoneBusy = false;
+      toggleBtn.disabled = false;
+    }
+  }
+
+  async function stopPhoneTransfer() {
+    if (state.phoneBusy) return;
+    state.phoneBusy = true;
+    const toggleBtn = $("btn-phone-toggle");
+    toggleBtn.disabled = true;
+    try {
+      const st = await apiJson("/api/phone/stop", { method: "POST" });
+      await applyPhoneStatus(st, { manualStop: true });
+      showToast("Приём с телефона остановлен", "info");
+    } catch (err) {
+      showToast(err.message || "Не удалось остановить приём с телефона", "error");
+    } finally {
+      state.phoneBusy = false;
+      toggleBtn.disabled = false;
+    }
+  }
+
+  async function selectPhoneIp(ip) {
+    if (!ip) return;
+    const select = $("phone-ip-select");
+    select.disabled = true;
+    try {
+      const st = await apiJson("/api/phone/select-ip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ip }),
+      });
+      state.phoneLastInterfacesKey = "";
+      await applyPhoneStatus(st);
+      showToast(`Выбран IP-адрес: ${ip}`, "info");
+    } catch (err) {
+      showToast(err.message || "Не удалось сменить сетевой интерфейс", "error");
+    } finally {
+      select.disabled = !state.phoneStatus?.active;
+    }
+  }
+
+  async function openPhoneModal() {
+    openModal("modal-phone");
+    if (state.phoneStatus?.active) {
+      await pollPhoneStatus(false);
+    } else {
+      await startPhoneTransfer();
+    }
+  }
+
+  async function copyPhoneUrl() {
+    const url = $("phone-url-input").value.trim();
+    if (!url) return;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const inp = $("phone-url-input");
+        inp.focus();
+        inp.select();
+        document.execCommand("copy");
+      }
+      showToast("Ссылка скопирована в буфер обмена", "success");
+    } catch {
+      const inp = $("phone-url-input");
+      inp.focus();
+      inp.select();
+      showToast("Выделите и скопируйте ссылку вручную (Ctrl+C)", "info");
+    }
+  }
+
+  function initPhoneTransfer() {
+    $("btn-open-phone").addEventListener("click", openPhoneModal);
+    $("btn-welcome-phone").addEventListener("click", openPhoneModal);
+    $("btn-import-open-phone").addEventListener("click", () => {
+      closeModal("modal-import");
+      openPhoneModal();
+    });
+    $("btn-phone-pill-open").addEventListener("click", openPhoneModal);
+    $("btn-phone-pill-stop").addEventListener("click", stopPhoneTransfer);
+
+    $("btn-phone-toggle").addEventListener("click", () => {
+      if (state.phoneStatus?.active) {
+        stopPhoneTransfer();
+      } else {
+        startPhoneTransfer();
+      }
+    });
+
+    $("btn-phone-copy").addEventListener("click", copyPhoneUrl);
+    $("phone-url-input").addEventListener("click", (e) => {
+      e.target.select();
+    });
+    $("phone-ip-select").addEventListener("change", (e) => {
+      const ip = e.target.value;
+      if (ip && ip !== state.phoneStatus?.ip) {
+        selectPhoneIp(ip);
+      }
+    });
+
+    // Проверяем, не активен ли уже приём на локальном сервере
+    pollPhoneStatus(true);
+  }
+
+  // ==========================================================================
   // ИНИЦИАЛИЗАЦИЯ
   // ==========================================================================
 
@@ -2388,6 +2812,7 @@
     initModals();
     initDragAndDrop();
     initSearch();
+    initPhoneTransfer();
 
     timeline = new VirtualTimeline(
       $("timeline-viewport"),

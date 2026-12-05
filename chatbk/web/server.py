@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 import io
+import ipaddress
 import json
 import mimetypes
 import os
@@ -32,6 +33,7 @@ from chatbk.core.importer import ImportProgress, import_export
 from chatbk.core.media import MediaStore, safe_fs_path
 from chatbk.core.merge import merge_chats, suggest_merges, unmerge_group
 from chatbk.parsers.base import ExportFormatError
+from chatbk.web.phone_transfer import PhoneTransferManager
 
 STRICT_CSP = (
     "default-src 'self' 'unsafe-inline' data: blob:; "
@@ -1024,6 +1026,79 @@ class _ChatBKRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, status_obj)
             return
 
+        # --- API: приём экспортов с телефона по локальному Wi-Fi (QR) ---
+        if method == "GET" and raw_path == "/api/phone/status":
+            self._send_json(HTTPStatus.OK, self.app.phone_transfer.get_status())
+            return
+
+        if method == "POST" and raw_path == "/api/phone/start":
+            body = self._read_json_body()
+            raw_ip = body.get("ip")
+            ip: str | None = None
+            if raw_ip is not None:
+                if not isinstance(raw_ip, str):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Поле ip должно быть строкой."})
+                    return
+                candidate_ip = raw_ip.strip()
+                if candidate_ip:
+                    try:
+                        ip = str(ipaddress.IPv4Address(candidate_ip))
+                    except ipaddress.AddressValueError:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"error": f"Некорректный IPv4-адрес: {candidate_ip}"},
+                        )
+                        return
+
+            raw_ttl = body.get("ttl_seconds")
+            ttl_seconds = 900
+            if raw_ttl is not None:
+                if isinstance(raw_ttl, bool):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Некорректное значение ttl_seconds."})
+                    return
+                try:
+                    ttl_seconds = int(raw_ttl)
+                except (TypeError, ValueError):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "Поле ttl_seconds должно быть целым числом."},
+                    )
+                    return
+                if ttl_seconds < 1 or ttl_seconds > 86400:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "Параметр ttl_seconds должен быть от 1 до 86400 секунд."},
+                    )
+                    return
+
+            status_obj = self.app.phone_transfer.start(ip=ip, ttl_seconds=ttl_seconds)
+            self._send_json(HTTPStatus.OK, status_obj)
+            return
+
+        if method == "POST" and raw_path == "/api/phone/stop":
+            status_obj = self.app.phone_transfer.stop()
+            self._send_json(HTTPStatus.OK, status_obj)
+            return
+
+        if method == "POST" and raw_path == "/api/phone/select-ip":
+            body = self._read_json_body()
+            raw_ip = body.get("ip")
+            if not isinstance(raw_ip, str) or not raw_ip.strip():
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Укажите IPv4-адрес."})
+                return
+            candidate_ip = raw_ip.strip()
+            try:
+                valid_ip = str(ipaddress.IPv4Address(candidate_ip))
+            except ipaddress.AddressValueError:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": f"Некорректный IPv4-адрес: {candidate_ip}"},
+                )
+                return
+            status_obj = self.app.phone_transfer.select_ip(valid_ip)
+            self._send_json(HTTPStatus.OK, status_obj)
+            return
+
         # --- API: список чатов ---
         if method == "GET" and raw_path == "/api/chats":
             self._send_json(
@@ -1383,6 +1458,7 @@ class ChatBKServer:
         self.media_store = MediaStore(self.data_dir / "media")
         self.jobs = ImportJobManager(self.db, self.media_store)
         self.downloads = DownloadManager()
+        self.phone_transfer = PhoneTransferManager(self.db, self.media_store)
 
         self.httpd = _ChatBKHTTPServer((normalized_host, port), self)
         bound_host, bound_port = self.httpd.server_address[:2]
@@ -1423,6 +1499,10 @@ class ChatBKServer:
             pass
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=3.0)
+        try:
+            self.phone_transfer.stop()
+        except Exception:
+            pass
         self.jobs.wait_all(timeout=5.0)
         self.downloads.cleanup_all()
         try:

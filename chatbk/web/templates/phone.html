@@ -1,0 +1,1127 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Чат БК — Загрузка с телефона</title>
+  <style>
+    :root {
+      --bg: #f3f5f9;
+      --surface: #ffffff;
+      --surface-2: #f6f8fc;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: rgba(37, 99, 235, 0.1);
+      --accent-ring: rgba(37, 99, 235, 0.25);
+      --success: #15803d;
+      --success-bg: #dcfce7;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+      --danger: #dc2626;
+      --danger-bg: #fee2e2;
+      --shadow: 0 6px 20px rgba(15, 23, 42, 0.07);
+      --radius: 16px;
+      --font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #0b1120;
+        --surface: #162033;
+        --surface-2: #1c2840;
+        --border: #25334d;
+        --border-strong: #36496b;
+        --text: #f1f5f9;
+        --text-secondary: #cbd5e1;
+        --text-muted: #94a3b8;
+        --accent: #3b82f6;
+        --accent-hover: #60a5fa;
+        --accent-soft: rgba(59, 130, 246, 0.18);
+        --accent-ring: rgba(59, 130, 246, 0.32);
+        --success: #4ade80;
+        --success-bg: rgba(34, 197, 94, 0.18);
+        --warn: #fbbf24;
+        --warn-bg: rgba(251, 191, 36, 0.16);
+        --danger: #f87171;
+        --danger-bg: rgba(248, 113, 113, 0.18);
+        --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      }
+    }
+
+    :root[data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #162033;
+      --surface-2: #1c2840;
+      --border: #25334d;
+      --border-strong: #36496b;
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --accent-soft: rgba(59, 130, 246, 0.18);
+      --accent-ring: rgba(59, 130, 246, 0.32);
+      --success: #4ade80;
+      --success-bg: rgba(34, 197, 94, 0.18);
+      --warn: #fbbf24;
+      --warn-bg: rgba(251, 191, 36, 0.16);
+      --danger: #f87171;
+      --danger-bg: rgba(248, 113, 113, 0.18);
+      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.45;
+    }
+
+    .page {
+      max-width: 460px;
+      margin: 0 auto;
+      padding: max(16px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 16px;
+    }
+
+    .header-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+
+    .brand-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      background: var(--accent);
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      line-height: 1.25;
+    }
+
+    .theme-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-secondary);
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      padding: 0;
+    }
+
+    .theme-btn:active {
+      transform: scale(0.95);
+    }
+
+    .wifi-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      margin-top: 12px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      background: var(--success-bg);
+      color: var(--success);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .wifi-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    .privacy-note {
+      margin: 10px 0 0;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    /* Collapsible WhatsApp 3-step guide */
+    details.guide-card {
+      padding: 0;
+      overflow: hidden;
+    }
+
+    details.guide-card > summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 14px;
+      color: var(--text);
+      user-select: none;
+    }
+
+    details.guide-card > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .guide-summary-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .guide-chevron {
+      width: 18px;
+      height: 18px;
+      color: var(--text-muted);
+      transition: transform 0.2s ease;
+      flex-shrink: 0;
+    }
+
+    details.guide-card[open] .guide-chevron {
+      transform: rotate(180deg);
+    }
+
+    .guide-body {
+      padding: 0 16px 16px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+    }
+
+    .guide-platform {
+      margin-top: 12px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 11px 13px;
+    }
+
+    .guide-platform-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+      margin: 0 0 6px;
+    }
+
+    .guide-steps {
+      margin: 0;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    /* Dropzone / File picker */
+    .upload-card {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .file-input-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .dropzone {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 10px;
+      min-height: 168px;
+      padding: 22px 16px;
+      border: 2px dashed var(--border-strong);
+      border-radius: 14px;
+      background: var(--surface-2);
+      cursor: pointer;
+      transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.12s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .dropzone:hover,
+    .dropzone.is-dragover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .dropzone:active {
+      transform: scale(0.99);
+    }
+
+    .dropzone.is-busy {
+      opacity: 0.65;
+      pointer-events: none;
+    }
+
+    .dropzone-icon {
+      width: 52px;
+      height: 52px;
+      border-radius: 50%;
+      background: var(--accent-soft);
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .pick-cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 12px 20px;
+      border-radius: 12px;
+      background: var(--accent);
+      color: #ffffff;
+      font-size: 15px;
+      font-weight: 600;
+      box-shadow: 0 3px 10px var(--accent-ring);
+    }
+
+    .dropzone-hint {
+      font-size: 13px;
+      color: var(--text-muted);
+      max-width: 300px;
+    }
+
+    .screen-hint {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--warn-bg);
+      color: var(--warn);
+      font-size: 13px;
+      font-weight: 500;
+    }
+
+    .screen-hint.is-locked {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .screen-hint svg {
+      flex-shrink: 0;
+    }
+
+    /* Transfers list */
+    .transfers-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .transfers-list:empty {
+      display: none;
+    }
+
+    .transfer-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .transfer-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .transfer-name {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text);
+      word-break: break-word;
+    }
+
+    .transfer-stage {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .transfer-stage.is-done {
+      background: var(--success-bg);
+      color: var(--success);
+    }
+
+    .transfer-stage.is-error {
+      background: var(--danger-bg);
+      color: var(--danger);
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--accent);
+      transition: width 0.2s ease;
+    }
+
+    .progress-fill.is-done {
+      background: var(--success);
+    }
+
+    .progress-fill.is-error {
+      background: var(--danger);
+    }
+
+    .progress-fill.is-importing {
+      background: linear-gradient(
+        90deg,
+        var(--accent) 0%,
+        #60a5fa 50%,
+        var(--accent) 100%
+      );
+      background-size: 200% 100%;
+      animation: shimmer 1.2s linear infinite;
+    }
+
+    @keyframes shimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+
+    .transfer-meta {
+      font-size: 13px;
+      color: var(--text-secondary);
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .transfer-summary {
+      font-size: 13.5px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-weight: 500;
+    }
+
+    .transfer-summary.is-done {
+      background: var(--success-bg);
+      color: var(--success);
+    }
+
+    .transfer-summary.is-error {
+      background: var(--danger-bg);
+      color: var(--danger);
+    }
+
+    .footer-note {
+      text-align: center;
+      font-size: 12px;
+      color: var(--text-muted);
+      padding: 4px 8px;
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <section class="card" aria-label="Заголовок">
+      <div class="header-top">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+              <path d="M12 7v6"/>
+              <path d="M9 10l3-3 3 3"/>
+            </svg>
+          </div>
+          <h1 class="brand-title">Чат БК — Загрузка с телефона</h1>
+        </div>
+        <button type="button" class="theme-btn" id="themeToggle" title="Переключить тему" aria-label="Переключить тему">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+        </button>
+      </div>
+      <div class="wifi-badge">
+        <span class="wifi-dot" aria-hidden="true"></span>
+        <span>По домашнему Wi-Fi • без интернета</span>
+      </div>
+      <p class="privacy-note">
+        Только отправка файлов экспорта на ваш компьютер. Просмотр переписок архива с телефона закрыт.
+      </p>
+    </section>
+
+    <details class="card guide-card">
+      <summary>
+        <span class="guide-summary-left">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/>
+            <path d="M12 16v-4"/>
+            <path d="M12 8h.01"/>
+          </svg>
+          <span>Как экспортировать чат из WhatsApp (3 шага)</span>
+        </span>
+        <svg class="guide-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m6 9 6 6 6-6"/>
+        </svg>
+      </summary>
+      <div class="guide-body">
+        <div class="guide-platform">
+          <div class="guide-platform-title">iPhone (iOS)</div>
+          <ol class="guide-steps">
+            <li>Откройте чат → нажмите на имя сверху → <strong>Экспорт чата</strong>.</li>
+            <li>Выберите «Прикрепить медиафайлы» (или «Без медиа») → <strong>Сохранить в Файлы</strong>.</li>
+            <li>Нажмите кнопку ниже и выберите сохранённый файл <code>.zip</code>.</li>
+          </ol>
+        </div>
+        <div class="guide-platform" style="margin-top:0;">
+          <div class="guide-platform-title">Android</div>
+          <ol class="guide-steps">
+            <li>Откройте чат → нажмите <strong>⋮</strong> → <strong>Ещё</strong> → <strong>Экспорт чата</strong>.</li>
+            <li>Сохраните экспорт в «Файлы» или «Загрузки».</li>
+            <li>Выберите <code>.zip</code> архив или сразу <code>_chat.txt</code> + фото/видео ниже.</li>
+          </ol>
+        </div>
+      </div>
+    </details>
+
+    <section class="card upload-card" aria-label="Отправка файлов">
+      <input
+        id="fileInput"
+        class="file-input-hidden"
+        type="file"
+        multiple
+        accept=".zip,.txt,.json,*/*"
+      >
+      <label for="fileInput" class="dropzone" id="dropzone">
+        <div class="dropzone-icon" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+        </div>
+        <span class="pick-cta">Выбрать архив (.zip) или файлы</span>
+        <span class="dropzone-hint">
+          Подходит экспорт WhatsApp (.zip или .txt + медиа) и Telegram (.zip / result.json)
+        </span>
+      </label>
+
+      <div class="screen-hint" id="screenHint">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="5" y="2" width="14" height="20" rx="2" ry="2"/>
+          <line x1="12" y1="18" x2="12.01" y2="18"/>
+        </svg>
+        <span id="screenHintText">Не выключайте экран во время передачи больших файлов</span>
+      </div>
+    </section>
+
+    <section class="transfers-list" id="transfersList" aria-live="polite"></section>
+
+    <footer class="footer-note">
+      Чат БК • Локальный приём по Wi-Fi • Данные не выходят в интернет
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const EMBEDDED_TOKEN = "{{TOKEN}}";
+      const DEFAULT_CHUNK_SIZE = 4 * 1024 * 1024;
+      const MAX_CHUNK_RETRIES = 3;
+      const RETRY_DELAYS_MS = [600, 1500, 3000];
+      const POLL_INTERVAL_MS = 700;
+
+      const fileInput = document.getElementById("fileInput");
+      const dropzone = document.getElementById("dropzone");
+      const transfersList = document.getElementById("transfersList");
+      const screenHint = document.getElementById("screenHint");
+      const screenHintText = document.getElementById("screenHintText");
+      const themeToggle = document.getElementById("themeToggle");
+
+      let activeUploads = 0;
+      let wakeLockSentinel = null;
+
+      function resolveBaseUrl() {
+        if (EMBEDDED_TOKEN && !EMBEDDED_TOKEN.includes("{{")) {
+          return "/phone/" + encodeURIComponent(EMBEDDED_TOKEN);
+        }
+        const parts = window.location.pathname.split("/").filter(Boolean);
+        if (parts.length >= 2 && parts[0] === "phone") {
+          return "/phone/" + encodeURIComponent(parts[1]);
+        }
+        return window.location.pathname.replace(/\/+$/, "");
+      }
+
+      const BASE_URL = resolveBaseUrl();
+
+      // Theme toggle (light/dark)
+      if (themeToggle) {
+        themeToggle.addEventListener("click", function () {
+          const root = document.documentElement;
+          const current = root.getAttribute("data-theme");
+          if (current === "dark") {
+            root.setAttribute("data-theme", "light");
+          } else if (current === "light") {
+            root.setAttribute("data-theme", "dark");
+          } else {
+            const prefersDark =
+              window.matchMedia &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches;
+            root.setAttribute("data-theme", prefersDark ? "light" : "dark");
+          }
+        });
+      }
+
+      function formatBytes(bytes) {
+        if (!Number.isFinite(bytes) || bytes < 0) return "0 Б";
+        if (bytes < 1024) return bytes + " Б";
+        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " КБ";
+        if (bytes < 1024 * 1024 * 1024) {
+          return (bytes / (1024 * 1024)).toFixed(1) + " МБ";
+        }
+        return (bytes / (1024 * 1024 * 1024)).toFixed(2) + " ГБ";
+      }
+
+      function sleep(ms) {
+        return new Promise(function (resolve) {
+          setTimeout(resolve, ms);
+        });
+      }
+
+      async function acquireWakeLock() {
+        try {
+          if (
+            navigator.wakeLock &&
+            typeof navigator.wakeLock.request === "function" &&
+            !wakeLockSentinel
+          ) {
+            wakeLockSentinel = await navigator.wakeLock.request("screen");
+            wakeLockSentinel.addEventListener("release", function () {
+              wakeLockSentinel = null;
+            });
+            screenHint.classList.add("is-locked");
+            screenHintText.textContent =
+              "Не выключайте экран во время передачи (экран удерживается активным)";
+          }
+        } catch (_) {
+          // Wake Lock may be unavailable over plain HTTP on some browsers — keep static hint
+        }
+      }
+
+      async function releaseWakeLock() {
+        try {
+          if (wakeLockSentinel) {
+            await wakeLockSentinel.release();
+            wakeLockSentinel = null;
+          }
+        } catch (_) {
+          wakeLockSentinel = null;
+        }
+        screenHint.classList.remove("is-locked");
+        screenHintText.textContent =
+          "Не выключайте экран во время передачи больших файлов";
+      }
+
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "visible" && activeUploads > 0) {
+          acquireWakeLock();
+        }
+      });
+
+      function setBusyState(isBusy) {
+        if (isBusy) {
+          dropzone.classList.add("is-busy");
+          fileInput.disabled = true;
+        } else {
+          dropzone.classList.remove("is-busy");
+          fileInput.disabled = false;
+        }
+      }
+
+      function createTransferCard(title, totalBytes) {
+        const card = document.createElement("article");
+        card.className = "transfer-item";
+
+        const head = document.createElement("div");
+        head.className = "transfer-head";
+
+        const nameEl = document.createElement("div");
+        nameEl.className = "transfer-name";
+        nameEl.textContent = title;
+
+        const stageEl = document.createElement("span");
+        stageEl.className = "transfer-stage";
+        stageEl.textContent = "Передача";
+
+        head.appendChild(nameEl);
+        head.appendChild(stageEl);
+
+        const track = document.createElement("div");
+        track.className = "progress-track";
+
+        const fill = document.createElement("div");
+        fill.className = "progress-fill";
+        track.appendChild(fill);
+
+        const meta = document.createElement("div");
+        meta.className = "transfer-meta";
+
+        const metaLeft = document.createElement("span");
+        metaLeft.textContent = "0 Б из " + formatBytes(totalBytes);
+
+        const metaRight = document.createElement("span");
+        metaRight.textContent = "0%";
+
+        meta.appendChild(metaLeft);
+        meta.appendChild(metaRight);
+
+        const summary = document.createElement("div");
+        summary.className = "transfer-summary";
+        summary.hidden = true;
+
+        card.appendChild(head);
+        card.appendChild(track);
+        card.appendChild(meta);
+        card.appendChild(summary);
+
+        transfersList.insertBefore(card, transfersList.firstChild);
+
+        return {
+          setProgress: function (percent, leftText, rightText) {
+            const pct = Math.max(0, Math.min(100, Math.round(percent)));
+            fill.style.width = pct + "%";
+            if (leftText !== undefined) metaLeft.textContent = leftText;
+            if (rightText !== undefined) metaRight.textContent = rightText;
+          },
+          setImporting: function (message) {
+            stageEl.textContent = "Импорт";
+            stageEl.className = "transfer-stage";
+            fill.style.width = "100%";
+            fill.className = "progress-fill is-importing";
+            metaLeft.textContent = message || "Импортируем в архив на компьютере…";
+            metaRight.textContent = "";
+          },
+          setDone: function (message) {
+            stageEl.textContent = "Готово";
+            stageEl.className = "transfer-stage is-done";
+            fill.style.width = "100%";
+            fill.className = "progress-fill is-done";
+            metaLeft.textContent = "Передача и импорт завершены";
+            metaRight.textContent = "100%";
+            summary.hidden = false;
+            summary.className = "transfer-summary is-done";
+            summary.textContent = message;
+          },
+          setError: function (message) {
+            stageEl.textContent = "Ошибка";
+            stageEl.className = "transfer-stage is-error";
+            fill.className = "progress-fill is-error";
+            summary.hidden = false;
+            summary.className = "transfer-summary is-error";
+            summary.textContent = message;
+          },
+        };
+      }
+
+      async function postJson(endpoint, payload) {
+        const resp = await fetch(BASE_URL + endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        let data = {};
+        try {
+          data = await resp.json();
+        } catch (_) {
+          data = {};
+        }
+        if (!resp.ok) {
+          throw new Error(
+            data.error || "Ошибка сервера (код " + resp.status + ")."
+          );
+        }
+        return data;
+      }
+
+      async function uploadChunkWithRetry(uploadId, chunkIndex, blob, onRetry) {
+        const url =
+          BASE_URL +
+          "/chunk?upload_id=" +
+          encodeURIComponent(uploadId) +
+          "&index=" +
+          encodeURIComponent(String(chunkIndex));
+
+        let lastError = null;
+        for (let attempt = 0; attempt <= MAX_CHUNK_RETRIES; attempt++) {
+          if (attempt > 0) {
+            if (typeof onRetry === "function") {
+              onRetry(attempt, MAX_CHUNK_RETRIES);
+            }
+            const delay =
+              RETRY_DELAYS_MS[Math.min(attempt - 1, RETRY_DELAYS_MS.length - 1)];
+            await sleep(delay);
+          }
+
+          try {
+            const resp = await fetch(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/octet-stream" },
+              body: blob,
+            });
+            let data = {};
+            try {
+              data = await resp.json();
+            } catch (_) {
+              data = {};
+            }
+            if (resp.ok) {
+              return data;
+            }
+            // Do not retry hard authorization/client errors
+            if (resp.status === 403 || resp.status === 404 || resp.status === 413) {
+              throw new Error(
+                data.error || "Сервер отклонил фрагмент (код " + resp.status + ")."
+              );
+            }
+            lastError = new Error(
+              data.error || "Сбой отправки фрагмента (код " + resp.status + ")."
+            );
+          } catch (err) {
+            if (err && err.message && err.message.indexOf("отклонил") !== -1) {
+              throw err;
+            }
+            lastError = err instanceof Error ? err : new Error("Сбой сети Wi-Fi.");
+          }
+        }
+        throw lastError || new Error("Не удалось передать фрагмент после 3 попыток.");
+      }
+
+      async function uploadFileChunks(file, batchId, onBytesProgress) {
+        const totalSize = file.size || 0;
+        const initChunks =
+          totalSize > 0 ? Math.max(1, Math.ceil(totalSize / DEFAULT_CHUNK_SIZE)) : 0;
+
+        const initResp = await postJson("/init", {
+          filename: file.name || "export.bin",
+          size: totalSize,
+          total_chunks: initChunks,
+          batch_id: batchId || null,
+          relative_path: file.webkitRelativePath || file.name || "export.bin",
+        });
+
+        const uploadId = initResp.upload_id;
+        const chunkSize = initResp.chunk_size || DEFAULT_CHUNK_SIZE;
+        const totalChunks =
+          totalSize > 0 ? Math.max(1, Math.ceil(totalSize / chunkSize)) : 0;
+
+        let sentBytes = 0;
+        for (let idx = 0; idx < totalChunks; idx++) {
+          const start = idx * chunkSize;
+          const end = Math.min(totalSize, start + chunkSize);
+          const slice = File.prototype.slice.call(file, start, end);
+
+          await uploadChunkWithRetry(uploadId, idx, slice, function (attempt, maxTries) {
+            onBytesProgress(
+              sentBytes,
+              "Повтор фрагмента (" + attempt + "/" + maxTries + ")…"
+            );
+          });
+
+          sentBytes = end;
+          onBytesProgress(sentBytes, null);
+        }
+
+        if (totalChunks === 0) {
+          onBytesProgress(0, null);
+        }
+        return uploadId;
+      }
+
+      async function pollStatus(uploadId, card) {
+        let consecutiveNetErrors = 0;
+        while (true) {
+          try {
+            const resp = await fetch(
+              BASE_URL + "/status/" + encodeURIComponent(uploadId),
+              { method: "GET" }
+            );
+            let data = {};
+            try {
+              data = await resp.json();
+            } catch (_) {
+              data = {};
+            }
+            if (!resp.ok) {
+              throw new Error(
+                data.error || "Не удалось получить статус импорта (код " + resp.status + ")."
+              );
+            }
+            consecutiveNetErrors = 0;
+
+            if (data.done) {
+              if (data.error) {
+                card.setError(data.error);
+              } else {
+                const added = Number(data.added || 0);
+                const dups = Number(data.duplicates || 0);
+                const chats = Number(data.chats || 0);
+                const summaryText =
+                  "Добавлено " +
+                  added +
+                  " сообщений, пропущено " +
+                  dups +
+                  " дублей" +
+                  (chats > 0 ? " (чатов: " + chats + ")" : "");
+                card.setDone(summaryText);
+              }
+              return;
+            }
+
+            card.setImporting(data.message || "Импортируем в архив на компьютере…");
+          } catch (err) {
+            consecutiveNetErrors += 1;
+            if (consecutiveNetErrors >= 6) {
+              card.setError(
+                err instanceof Error
+                  ? err.message
+                  : "Потеряна связь с компьютером при проверке статуса."
+              );
+              return;
+            }
+          }
+          await sleep(POLL_INTERVAL_MS);
+        }
+      }
+
+      async function handleSingleFile(file) {
+        const totalSize = file.size || 0;
+        const card = createTransferCard(file.name || "Файл", totalSize);
+
+        try {
+          const uploadId = await uploadFileChunks(
+            file,
+            null,
+            function (sentBytes, retryNote) {
+              const pct = totalSize > 0 ? (sentBytes * 100) / totalSize : 100;
+              const left = retryNote
+                ? retryNote
+                : formatBytes(sentBytes) + " из " + formatBytes(totalSize);
+              card.setProgress(pct, left, Math.round(pct) + "%");
+            }
+          );
+
+          card.setImporting("Собираем файл и запускаем импорт…");
+          await postJson("/finish", { upload_id: uploadId });
+          await pollStatus(uploadId, card);
+        } catch (err) {
+          card.setError(
+            err instanceof Error
+              ? err.message
+              : "Не удалось отправить файл на компьютер."
+          );
+        }
+      }
+
+      async function handleBatchFiles(files) {
+        const totalBytes = files.reduce(function (acc, f) {
+          return acc + (f.size || 0);
+        }, 0);
+        const batchTitle =
+          "Пакет файлов (" +
+          files.length +
+          "): " +
+          (files[0].name || "файл") +
+          " и др.";
+        const card = createTransferCard(batchTitle, totalBytes);
+        const batchId =
+          "b_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
+
+        try {
+          const uploadIds = [];
+          let completedBytes = 0;
+
+          for (let i = 0; i < files.length; i++) {
+            const file = files[i];
+            const uid = await uploadFileChunks(
+              file,
+              batchId,
+              function (sentInFile, retryNote) {
+                const overallSent = completedBytes + sentInFile;
+                const pct =
+                  totalBytes > 0 ? (overallSent * 100) / totalBytes : 100;
+                const left = retryNote
+                  ? "Файл " + (i + 1) + "/" + files.length + ": " + retryNote
+                  : "Файл " +
+                    (i + 1) +
+                    "/" +
+                    files.length +
+                    " • " +
+                    formatBytes(overallSent) +
+                    " из " +
+                    formatBytes(totalBytes);
+                card.setProgress(pct, left, Math.round(pct) + "%");
+              }
+            );
+            completedBytes += file.size || 0;
+            uploadIds.push(uid);
+          }
+
+          card.setImporting("Объединяем файлы и запускаем импорт…");
+          const finishResp = await postJson("/batch_finish", {
+            batch_id: batchId,
+            upload_ids: uploadIds,
+          });
+          const statusId = finishResp.upload_id || uploadIds[0];
+          await pollStatus(statusId, card);
+        } catch (err) {
+          card.setError(
+            err instanceof Error
+              ? err.message
+              : "Не удалось отправить пакет файлов на компьютер."
+          );
+        }
+      }
+
+      async function handleSelectedFiles(fileList) {
+        const files = Array.prototype.slice.call(fileList || []);
+        if (!files.length) return;
+
+        activeUploads += 1;
+        setBusyState(true);
+        await acquireWakeLock();
+
+        try {
+          if (files.length === 1) {
+            await handleSingleFile(files[0]);
+          } else {
+            const allZips = files.every(function (f) {
+              return (f.name || "").toLowerCase().endsWith(".zip");
+            });
+            if (allZips) {
+              for (let i = 0; i < files.length; i++) {
+                await handleSingleFile(files[i]);
+              }
+            } else {
+              await handleBatchFiles(files);
+            }
+          }
+        } finally {
+          activeUploads = Math.max(0, activeUploads - 1);
+          if (activeUploads === 0) {
+            setBusyState(false);
+            await releaseWakeLock();
+          }
+          fileInput.value = "";
+        }
+      }
+
+      fileInput.addEventListener("change", function (event) {
+        if (event.target && event.target.files && event.target.files.length > 0) {
+          handleSelectedFiles(event.target.files);
+        }
+      });
+
+      ["dragenter", "dragover"].forEach(function (evName) {
+        dropzone.addEventListener(evName, function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          dropzone.classList.add("is-dragover");
+        });
+      });
+
+      ["dragleave", "drop"].forEach(function (evName) {
+        dropzone.addEventListener(evName, function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          dropzone.classList.remove("is-dragover");
+        });
+      });
+
+      dropzone.addEventListener("drop", function (event) {
+        const dt = event.dataTransfer;
+        if (dt && dt.files && dt.files.length > 0) {
+          handleSelectedFiles(dt.files);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
