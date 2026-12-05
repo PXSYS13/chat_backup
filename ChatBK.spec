@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Cross-platform PyInstaller spec for Чат БК (Windows ChatBK.exe & macOS ChatBK.app)."""
+"""Cross-platform PyInstaller spec for Чат БК (Windows ChatBK.exe, macOS ChatBK.app, Linux ChatBK)."""
 
 from __future__ import annotations
 
@@ -35,6 +35,8 @@ hiddenimports = [
     "chatbk.export.txt",
     "chatbk.web",
     "chatbk.web.server",
+    "chatbk.web.qrcode_svg",
+    "chatbk.web.phone_transfer",
 ]
 
 try:
@@ -129,8 +131,46 @@ if sys.platform == "darwin":
             "NSHighResolutionCapable": True,
         },
     )
+elif sys.platform == "win32":
+    # Windows single standalone executable (dist/ChatBK.exe); console=True shows URL & Ctrl+C clearly.
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        [],
+        name="ChatBK",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        runtime_tmpdir=None,
+        console=True,
+        disable_windowed_traceback=False,
+    )
+elif sys.platform.startswith("linux"):
+    # Linux single standalone executable (dist/ChatBK); console=True shows URL & Ctrl+C clearly.
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        [],
+        name="ChatBK",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        runtime_tmpdir=None,
+        console=True,
+        disable_windowed_traceback=False,
+    )
 else:
-    # Windows (and Linux) single standalone executable; console=True shows URL & Ctrl+C clearly.
+    # Fallback single standalone executable for other POSIX targets.
     exe = EXE(
         pyz,
         a.scripts,

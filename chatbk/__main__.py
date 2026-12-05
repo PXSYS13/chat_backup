@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
+import signal
+import subprocess
 import sys
 import threading
 import webbrowser
 from pathlib import Path
+from typing import Any
 
 from chatbk import __version__
 from chatbk.web.server import create_server
+
+_CONSOLE_BROWSERS = frozenset({"lynx", "w3m", "links", "elinks", "www-browser"})
 
 
 def default_data_dir() -> Path:
@@ -18,7 +24,11 @@ def default_data_dir() -> Path:
     env_val = os.environ.get("CHATBK_DATA_DIR", "").strip()
     if env_val:
         return Path(env_val).expanduser()
-    return Path.home() / ".chat_backup"
+    try:
+        home = Path.home()
+    except RuntimeError:
+        home = Path.cwd()
+    return home / ".chat_backup"
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -52,14 +62,89 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def _ensure_utf8_stdio() -> None:
-    """Гарантирует корректный вывод кириллицы в консоли Windows."""
+    """Гарантирует корректный вывод кириллицы в консоли на Windows/macOS/Linux."""
     for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
         reconfigure = getattr(stream, "reconfigure", None)
         if callable(reconfigure):
             try:
                 reconfigure(encoding="utf-8", errors="replace")
             except Exception:
                 pass
+
+
+def _safe_print(*args: Any, **kwargs: Any) -> None:
+    """Безопасный вывод в консоль (не падает без TTY, например в macOS .app)."""
+    try:
+        print(*args, **kwargs)
+    except OSError:
+        pass
+
+
+def _has_linux_gui_session() -> bool:
+    """Проверяет наличие графической сессии (X11/Wayland) на Linux."""
+    return bool(os.environ.get("DISPLAY", "").strip() or os.environ.get("WAYLAND_DISPLAY", "").strip())
+
+
+def open_browser_safely(url: str) -> bool:
+    """Пытается открыть URL в графическом браузере; никогда не падает и не перехватывает терминал."""
+    if sys.platform.startswith("linux"):
+        if not _has_linux_gui_session():
+            _safe_print(
+                f"  Графическая сессия не найдена — откройте адрес вручную в браузере: {url}",
+                flush=True,
+            )
+            return False
+
+        # На Linux предпочитаем xdg-open в отсоединённом процессе (без шума GTK в консоль),
+        # если пользователь не задал собственный $BROWSER.
+        if not os.environ.get("BROWSER", "").strip():
+            xdg_open = shutil.which("xdg-open")
+            if xdg_open:
+                try:
+                    subprocess.Popen(
+                        [xdg_open, url],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    return True
+                except OSError:
+                    pass
+
+        try:
+            browser = webbrowser.get()
+            browser_name = os.path.basename(str(getattr(browser, "name", "") or "")).lower()
+            if browser_name in _CONSOLE_BROWSERS:
+                _safe_print(
+                    f"  Графический браузер не найден — откройте адрес вручную: {url}",
+                    flush=True,
+                )
+                return False
+            if browser.open(url, new=2):
+                return True
+        except Exception:
+            pass
+
+        _safe_print(
+            f"  Не удалось автоматически открыть браузер — откройте ссылку вручную: {url}",
+            flush=True,
+        )
+        return False
+
+    try:
+        if webbrowser.open(url, new=2):
+            return True
+    except Exception:
+        pass
+
+    _safe_print(
+        f"  Не удалось автоматически открыть браузер — откройте ссылку вручную: {url}",
+        flush=True,
+    )
+    return False
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -79,28 +164,44 @@ def main(argv: list[str] | None = None) -> int:
         else:
             raise
 
-    print("=" * 60)
-    print(f"  Чат БК v{__version__} — 100% локальный архив чатов")
-    print(f"  Откройте в браузере: {server.url}")
-    print(f"  Папка с данными:     {server.data_dir}")
-    print("  Сервер слушает только 127.0.0.1 (без доступа в сеть).")
-    print("  Для остановки нажмите Ctrl+C.")
-    print("=" * 60, flush=True)
+    _safe_print("=" * 60)
+    _safe_print(f"  Чат БК v{__version__} — 100% локальный архив чатов")
+    _safe_print(f"  Откройте в браузере: {server.url}")
+    _safe_print(f"  Папка с данными:     {server.data_dir}")
+    _safe_print("  Сервер слушает только 127.0.0.1 (без доступа в сеть).")
+    _safe_print("  Для остановки нажмите Ctrl+C.")
+    _safe_print("=" * 60, flush=True)
 
+    browser_timer: threading.Timer | None = None
     if not args.no_browser:
-        def _open_browser() -> None:
-            try:
-                webbrowser.open(server.url, new=2)
-            except Exception:
-                pass
+        browser_timer = threading.Timer(0.35, open_browser_safely, args=(server.url,))
+        browser_timer.daemon = True
+        browser_timer.start()
 
-        threading.Timer(0.35, _open_browser).start()
+    prev_sigterm: Any = None
+    sigterm_installed = False
+    if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
+        def _handle_sigterm(_signum: int, _frame: Any) -> None:
+            raise KeyboardInterrupt()
+
+        try:
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+            sigterm_installed = True
+        except (OSError, ValueError):
+            sigterm_installed = False
 
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nОстановка Чат БК... Готово.", flush=True)
+        _safe_print("\nОстановка Чат БК... Готово.", flush=True)
     finally:
+        if browser_timer is not None:
+            browser_timer.cancel()
+        if sigterm_installed and hasattr(signal, "SIGTERM"):
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except (OSError, ValueError):
+                pass
         server.shutdown()
 
     return 0
