@@ -1,0 +1,1447 @@
+"""Локальный HTTP-сервер «Чат БК» на базе стандартной библиотеки Python.
+
+Работает строго на 127.0.0.1, не делает внешних сетевых запросов,
+поддерживает потоковую загрузку многогигабайтных архивов и HTTP Range (206) для медиа.
+"""
+
+from __future__ import annotations
+
+import inspect
+import io
+import json
+import mimetypes
+import os
+import re
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+import uuid
+from dataclasses import asdict, is_dataclass
+from datetime import datetime, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, BinaryIO
+
+import chatbk
+from chatbk.core.db import ArchiveDB
+from chatbk.core.importer import ImportProgress, import_export
+from chatbk.core.media import MediaStore, safe_fs_path
+from chatbk.core.merge import merge_chats, suggest_merges, unmerge_group
+from chatbk.parsers.base import ExportFormatError
+
+STRICT_CSP = (
+    "default-src 'self' 'unsafe-inline' data: blob:; "
+    "img-src 'self' data: blob:; "
+    "media-src 'self' blob:; "
+    "connect-src 'self';"
+)
+
+CHUNK_SIZE = 65536
+MAX_FIELD_BYTES = 2 * 1024 * 1024  # 2 МБ на текстовые поля формы
+MAX_JSON_BODY_BYTES = 10 * 1024 * 1024  # 10 МБ на JSON-запросы
+
+EXTRA_MIME_TYPES: dict[str, str] = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".webp": "image/webp",
+    ".heic": "image/heic",
+    ".heif": "image/heif",
+    ".avif": "image/avif",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".amr": "audio/amr",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".tgs": "application/gzip",
+    ".vcf": "text/vcard; charset=utf-8",
+    ".pdf": "application/pdf",
+    ".txt": "text/plain; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+    ".zip": "application/zip",
+}
+
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_WIN_INVALID_NAME_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
+
+
+def get_web_resource_dir(subdir: str) -> Path:
+    """Возвращает каталог `templates` или `static` с поддержкой PyInstaller (_MEIPASS)."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        meipass = Path(getattr(sys, "_MEIPASS"))
+        for candidate in (
+            meipass / "chatbk" / "web" / subdir,
+            meipass / "web" / subdir,
+            meipass / subdir,
+        ):
+            if candidate.is_dir():
+                return candidate
+    return Path(__file__).resolve().parent / subdir
+
+
+def guess_mime_type(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in EXTRA_MIME_TYPES:
+        return EXTRA_MIME_TYPES[ext]
+    guessed, _ = mimetypes.guess_type(str(path))
+    return guessed or "application/octet-stream"
+
+
+def sanitize_filename(name: str, fallback: str = "export") -> str:
+    """Очищает имя файла от недопустимых для Windows/POSIX символов, сохраняя кириллицу."""
+    cleaned = _WIN_INVALID_NAME_RE.sub("_", name).strip(" .")
+    cleaned = cleaned.replace("/", "_").replace("\\", "_")
+    if not cleaned:
+        return fallback
+    return cleaned[:140]
+
+
+def sanitize_relative_path(raw_path: str, fallback_name: str) -> Path:
+    """Превращает относительный путь из формы в безопасный относительный Path без `..`."""
+    normalized = raw_path.replace("\\", "/").strip()
+    parts: list[str] = []
+    for raw_part in normalized.split("/"):
+        part = raw_part.strip()
+        if not part or part in (".", ".."):
+            continue
+        # Отсекаем букву диска Windows вроде "C:"
+        if len(part) >= 2 and part[1] == ":":
+            continue
+        safe_part = _WIN_INVALID_NAME_RE.sub("_", part).strip(" .")
+        if safe_part and safe_part not in (".", ".."):
+            parts.append(safe_part)
+    if not parts:
+        return Path(sanitize_filename(fallback_name, "upload.bin"))
+    return Path(*parts)
+
+
+def make_content_disposition(filename: str, disposition: str = "attachment") -> str:
+    """Формирует RFC 5987 Content-Disposition с безопасным ASCII fallback и UTF-8 именем."""
+    safe_utf8 = sanitize_filename(filename, "download")
+    ascii_fallback = "".join(
+        ch if 32 <= ord(ch) < 127 and ch not in {'"', "\\", ";"} else "_"
+        for ch in safe_utf8
+    ).strip(" .") or "download"
+    encoded = urllib.parse.quote(safe_utf8, safe="")
+    return f'{disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
+
+
+def parse_range_header(header_value: str, file_size: int) -> tuple[int, int] | None:
+    """Разбирает заголовок HTTP Range.
+
+    Возвращает `(start, end)` (включительно) или `None`, если диапазон не удовлетворим.
+    """
+    value = header_value.strip()
+    if "," in value:
+        # Берём первый запрошенный диапазон
+        value = value.split(",", 1)[0].strip()
+    match = _RANGE_RE.match(value)
+    if not match or file_size <= 0:
+        return None
+    start_str, end_str = match.group(1), match.group(2)
+    if not start_str and not end_str:
+        return None
+    if not start_str:
+        # Суффиксный диапазон: bytes=-500
+        suffix = int(end_str)
+        if suffix <= 0:
+            return None
+        start = max(0, file_size - suffix)
+        end = file_size - 1
+    else:
+        start = int(start_str)
+        end = int(end_str) if end_str else file_size - 1
+        if start >= file_size:
+            return None
+        end = min(end, file_size - 1)
+        if start > end:
+            return None
+    return start, end
+
+
+def _parse_int_param(raw: str | None, default: int, minimum: int = 0, maximum: int | None = None) -> int:
+    if raw is None or raw == "":
+        return default
+    try:
+        val = int(raw)
+    except ValueError:
+        return default
+    if val < minimum:
+        val = minimum
+    if maximum is not None and val > maximum:
+        val = maximum
+    return val
+
+
+def _parse_optional_int(raw: str | None) -> int | None:
+    if raw is None or raw.strip() == "":
+        return None
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return None
+
+
+def _parse_date_param(raw: str | None, is_end: bool = False) -> int | None:
+    """Принимает Unix timestamp (секунды), дату `YYYY-MM-DD` или ISO-дату."""
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        try:
+            dt = datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            ts = int(dt.timestamp())
+            return ts + 86399 if is_end else ts
+        except ValueError:
+            return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
+    except ValueError:
+        return None
+
+
+class _LimitedReader:
+    """Обёртка над потоком чтения, ограничивающая чтение строго по Content-Length."""
+
+    def __init__(self, stream: BinaryIO, remaining: int) -> None:
+        self._stream = stream
+        self._remaining = max(0, remaining)
+
+    @property
+    def remaining(self) -> int:
+        return self._remaining
+
+    def read(self, size: int = CHUNK_SIZE) -> bytes:
+        if self._remaining <= 0:
+            return b""
+        to_read = min(size, self._remaining)
+        data = self._stream.read(to_read)
+        if not data:
+            self._remaining = 0
+            return b""
+        self._remaining -= len(data)
+        return data
+
+
+def _extract_boundary(content_type: str) -> bytes | None:
+    for part in content_type.split(";"):
+        part = part.strip()
+        if part.lower().startswith("boundary="):
+            boundary = part[9:].strip()
+            if len(boundary) >= 2 and boundary[0] == '"' and boundary[-1] == '"':
+                boundary = boundary[1:-1]
+            if boundary:
+                return boundary.encode("latin-1", errors="ignore")
+    return None
+
+
+def _parse_content_disposition(header_val: str) -> tuple[str | None, str | None]:
+    """Извлекает (name, filename) из Content-Disposition с поддержкой UTF-8 и RFC 5987."""
+    name: str | None = None
+    filename: str | None = None
+    filename_ext: str | None = None
+
+    for segment in header_val.split(";")[1:]:
+        segment = segment.strip()
+        if "=" not in segment:
+            continue
+        key, val = segment.split("=", 1)
+        key = key.strip().lower()
+        val = val.strip()
+        if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+            val = val[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        if key == "name":
+            name = val
+        elif key == "filename":
+            filename = val
+        elif key == "filename*":
+            # RFC 5987: UTF-8''%D0%BF%D1%80%D0%B8%D0%B2%D0%B5%D1%82.zip
+            if "''" in val:
+                charset, encoded = val.split("''", 1)
+                charset = charset.strip() or "utf-8"
+                try:
+                    filename_ext = urllib.parse.unquote(encoded, encoding=charset, errors="replace")
+                except LookupError:
+                    filename_ext = urllib.parse.unquote(encoded, encoding="utf-8", errors="replace")
+            else:
+                filename_ext = urllib.parse.unquote(val)
+
+    return name, (filename_ext if filename_ext is not None else filename)
+
+
+def parse_multipart_stream(
+    rfile: BinaryIO,
+    content_length: int,
+    boundary: bytes,
+    dest_dir: Path,
+) -> tuple[dict[str, list[str]], list[tuple[Path, str]]]:
+    """Потоково разбирает `multipart/form-data` и пишет файлы напрямую на диск без загрузки в RAM.
+
+    Возвращает `(fields, saved_parts)`, где `saved_parts` — список `(temp_file_path, original_filename)`.
+    """
+    reader = _LimitedReader(rfile, content_length)
+    dash_boundary = b"--" + boundary
+    delim = b"\r\n--" + boundary
+    keep_tail = len(delim) + 4
+
+    buf = b""
+    fields: dict[str, list[str]] = {}
+    saved_parts: list[tuple[Path, str]] = []
+    part_counter = 0
+
+    def _fill(min_bytes: int) -> bool:
+        nonlocal buf
+        while len(buf) < min_bytes:
+            chunk = reader.read(CHUNK_SIZE)
+            if not chunk:
+                return False
+            buf += chunk
+        return True
+
+    # Пропускаем преамбулу до первого `--boundary`
+    while True:
+        idx = buf.find(dash_boundary)
+        if idx != -1:
+            buf = buf[idx + len(dash_boundary):]
+            break
+        if len(buf) > keep_tail:
+            buf = buf[-keep_tail:]
+        chunk = reader.read(CHUNK_SIZE)
+        if not chunk:
+            return fields, saved_parts
+        buf += chunk
+
+    while True:
+        _fill(2)
+        if buf.startswith(b"--"):
+            break
+        if buf.startswith(b"\r\n"):
+            buf = buf[2:]
+        elif buf.startswith(b"\n"):
+            buf = buf[1:]
+        else:
+            # Ищем конец строки после boundary (транспортный пропуск пробелов)
+            nl = buf.find(b"\n")
+            if nl == -1:
+                if not _fill(len(buf) + 64):
+                    break
+                nl = buf.find(b"\n")
+                if nl == -1:
+                    break
+            buf = buf[nl + 1:]
+
+        # Читаем заголовки части до \r\n\r\n
+        header_end = -1
+        header_sep_len = 4
+        while True:
+            header_end = buf.find(b"\r\n\r\n")
+            if header_end != -1:
+                header_sep_len = 4
+                break
+            alt_end = buf.find(b"\n\n")
+            if alt_end != -1:
+                header_end = alt_end
+                header_sep_len = 2
+                break
+            if len(buf) > 65536:
+                raise ValueError("Слишком большие заголовки части multipart.")
+            chunk = reader.read(CHUNK_SIZE)
+            if not chunk:
+                break
+            buf += chunk
+
+        if header_end == -1:
+            break
+
+        raw_headers = buf[:header_end].decode("utf-8", errors="replace")
+        buf = buf[header_end + header_sep_len:]
+
+        headers: dict[str, str] = {}
+        for line in raw_headers.splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+
+        disp = headers.get("content-disposition", "")
+        field_name, filename = _parse_content_disposition(disp)
+
+        is_file = filename is not None and filename != ""
+        out_fp: BinaryIO | None = None
+        temp_part_path: Path | None = None
+        field_buf = bytearray()
+
+        if is_file:
+            part_counter += 1
+            temp_part_path = dest_dir / f"__part_{part_counter:06d}.tmp"
+            out_fp = open(safe_fs_path(temp_part_path), "wb")
+
+        try:
+            while True:
+                idx = buf.find(delim)
+                if idx != -1:
+                    tail = buf[:idx]
+                    if out_fp is not None:
+                        if tail:
+                            out_fp.write(tail)
+                    elif field_name is not None:
+                        if len(field_buf) + len(tail) <= MAX_FIELD_BYTES:
+                            field_buf.extend(tail)
+                    buf = buf[idx + len(delim):]
+                    break
+
+                if len(buf) > keep_tail:
+                    flush_len = len(buf) - keep_tail
+                    to_write = buf[:flush_len]
+                    if out_fp is not None:
+                        out_fp.write(to_write)
+                    elif field_name is not None:
+                        if len(field_buf) < MAX_FIELD_BYTES:
+                            room = MAX_FIELD_BYTES - len(field_buf)
+                            field_buf.extend(to_write[:room])
+                    buf = buf[flush_len:]
+
+                chunk = reader.read(CHUNK_SIZE)
+                if not chunk:
+                    # Поток завершился раньше закрывающей границы
+                    if out_fp is not None and buf:
+                        out_fp.write(buf)
+                    elif field_name is not None and buf and len(field_buf) < MAX_FIELD_BYTES:
+                        room = MAX_FIELD_BYTES - len(field_buf)
+                        field_buf.extend(buf[:room])
+                    buf = b""
+                    break
+                buf += chunk
+        finally:
+            if out_fp is not None:
+                out_fp.close()
+
+        if is_file and temp_part_path is not None and filename is not None:
+            saved_parts.append((temp_part_path, filename))
+        elif field_name is not None:
+            fields.setdefault(field_name, []).append(field_buf.decode("utf-8", errors="replace"))
+
+        if not buf and reader.remaining <= 0:
+            break
+
+    return fields, saved_parts
+
+
+def _assemble_uploaded_tree(
+    dest_dir: Path,
+    fields: dict[str, list[str]],
+    saved_parts: list[tuple[Path, str]],
+) -> Path:
+    """Раскладывает потоково сохранённые части в итоговое дерево файлов и возвращает путь для импорта."""
+    payload_root = dest_dir / "payload"
+    payload_root.mkdir(parents=True, exist_ok=True)
+
+    rel_paths_field = fields.get("paths") or fields.get("relative_paths") or []
+    placed_files: list[Path] = []
+
+    for idx, (temp_path, orig_filename) in enumerate(saved_parts):
+        raw_rel = rel_paths_field[idx] if idx < len(rel_paths_field) and rel_paths_field[idx].strip() else orig_filename
+        rel = sanitize_relative_path(raw_rel, f"file_{idx + 1}.bin")
+        target = payload_root / rel
+
+        # Гарантируем, что путь строго внутри payload_root
+        resolved_root = payload_root.resolve()
+        target_parent = target.parent
+        target_parent.mkdir(parents=True, exist_ok=True)
+        resolved_target = (target_parent.resolve() / target.name)
+        try:
+            resolved_target.relative_to(resolved_root)
+        except ValueError:
+            target = payload_root / sanitize_filename(target.name, f"file_{idx + 1}.bin")
+
+        # Предотвращаем коллизию имён при загрузке нескольких файлов без путей
+        if target.exists():
+            stem = target.stem
+            suffix = target.suffix
+            counter = 1
+            while target.exists():
+                target = target.with_name(f"{stem}_{counter}{suffix}")
+                counter += 1
+
+        os.replace(safe_fs_path(temp_path), safe_fs_path(target))
+        placed_files.append(target)
+
+    if len(placed_files) == 1:
+        return placed_files[0]
+
+    # Если все файлы лежат внутри одной корневой папки (например ChatExport_2026/...), передаём её
+    top_entries = list(payload_root.iterdir())
+    if len(top_entries) == 1 and top_entries[0].is_dir():
+        return top_entries[0]
+
+    return payload_root
+
+
+class ImportJobManager:
+    """Потокобезопасный менеджер фоновых задач импорта."""
+
+    def __init__(self, db: ArchiveDB, media_store: MediaStore) -> None:
+        self._db = db
+        self._media_store = media_store
+        self._lock = threading.Lock()
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._threads: list[threading.Thread] = []
+
+    def start_job(
+        self,
+        input_path: Path,
+        source_hint: str | None = None,
+        cleanup_dir: Path | None = None,
+    ) -> str:
+        job_id = uuid.uuid4().hex[:12]
+        initial = {
+            "job_id": job_id,
+            "stage": "starting",
+            "current": 0,
+            "total": None,
+            "message": "Подготовка к импорту...",
+            "done": False,
+            "error": None,
+            "guide_key": None,
+            "result": None,
+            "started_at": time.time(),
+        }
+        with self._lock:
+            self._jobs[job_id] = initial
+
+        def _on_progress(progress: ImportProgress) -> None:
+            data = asdict(progress) if is_dataclass(progress) else dict(progress)  # type: ignore[arg-type]
+            # Финальное состояние `done=True` выставляется только в _worker после завершения
+            # операции и очистки временной папки, чтобы исключить гонки при опросе статуса.
+            if data.get("done"):
+                return
+            with self._lock:
+                job = self._jobs.get(job_id)
+                if job is not None:
+                    job.update(
+                        {
+                            "stage": data.get("stage", job["stage"]),
+                            "current": data.get("current", job["current"]),
+                            "total": data.get("total", job["total"]),
+                            "message": data.get("message", job["message"]),
+                        }
+                    )
+
+        def _worker() -> None:
+            final_update: dict[str, Any] = {}
+            try:
+                summary = import_export(
+                    self._db,
+                    self._media_store,
+                    input_path,
+                    source_hint=source_hint or None,
+                    progress_cb=_on_progress,
+                )
+                added = int(summary.get("added", 0))
+                dups = int(summary.get("duplicates", 0))
+                chats_n = int(summary.get("chats", 0))
+                media_n = int(summary.get("media_saved", 0))
+                summary_msg = (
+                    f"Готово! Обработано чатов: {chats_n}. "
+                    f"Добавлено сообщений: {added}, пропущено дублей: {dups}, "
+                    f"сохранено медиа: {media_n}."
+                )
+                final_update = {
+                    "stage": "done",
+                    "done": True,
+                    "error": None,
+                    "guide_key": None,
+                    "result": summary,
+                    "message": summary_msg,
+                }
+            except ExportFormatError as exc:
+                final_update = {
+                    "stage": "error",
+                    "done": True,
+                    "error": exc.user_message,
+                    "guide_key": exc.guide_key or exc.source_hint or "general",
+                    "message": exc.user_message,
+                }
+            except Exception as exc:
+                err_text = f"Ошибка при импорте: {exc}"
+                final_update = {
+                    "stage": "error",
+                    "done": True,
+                    "error": err_text,
+                    "guide_key": "general",
+                    "message": err_text,
+                }
+            finally:
+                if cleanup_dir is not None:
+                    shutil.rmtree(cleanup_dir, ignore_errors=True)
+                with self._lock:
+                    job = self._jobs.get(job_id)
+                    if job is not None and final_update:
+                        job.update(final_update)
+
+        thread = threading.Thread(target=_worker, name=f"chatbk-import-{job_id}", daemon=True)
+        with self._lock:
+            self._threads = [t for t in self._threads if t.is_alive()]
+            self._threads.append(thread)
+        thread.start()
+        return job_id
+
+    def get_status(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            return dict(job)
+
+    def wait_all(self, timeout: float = 5.0) -> None:
+        deadline = time.time() + timeout
+        with self._lock:
+            threads = list(self._threads)
+        for thread in threads:
+            remaining = max(0.0, deadline - time.time())
+            if thread.is_alive():
+                thread.join(timeout=remaining)
+
+
+class DownloadManager:
+    """Хранит временные файлы экспорта для скачивания по одноразовому/временному токену."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._items: dict[str, tuple[Path, str, Path | None, float]] = {}
+
+    def register(self, file_path: Path, filename: str, cleanup_dir: Path | None = None) -> str:
+        token = uuid.uuid4().hex
+        with self._lock:
+            self._purge_expired_locked()
+            self._items[token] = (file_path, filename, cleanup_dir, time.time() + 1800.0)
+        return token
+
+    def get(self, token: str) -> tuple[Path, str] | None:
+        with self._lock:
+            self._purge_expired_locked()
+            entry = self._items.get(token)
+            if entry is None:
+                return None
+            file_path, filename, _, _ = entry
+            if not file_path.is_file():
+                return None
+            return file_path, filename
+
+    def _purge_expired_locked(self) -> None:
+        now = time.time()
+        expired = [tok for tok, (_, _, _, exp) in self._items.items() if exp < now]
+        for tok in expired:
+            _, _, cleanup_dir, _ = self._items.pop(tok)
+            if cleanup_dir is not None:
+                shutil.rmtree(cleanup_dir, ignore_errors=True)
+
+    def cleanup_all(self) -> None:
+        with self._lock:
+            items = list(self._items.values())
+            self._items.clear()
+        for _, _, cleanup_dir, _ in items:
+            if cleanup_dir is not None:
+                shutil.rmtree(cleanup_dir, ignore_errors=True)
+
+
+class _ChatBKHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        app_server: "ChatBKServer",
+    ) -> None:
+        self.app_server = app_server
+        super().__init__(server_address, _ChatBKRequestHandler)
+
+
+class _ChatBKRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server: _ChatBKHTTPServer  # type: ignore[assignment]
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        # Не засоряем консоль стандартными логами каждого запроса
+        return
+
+    @property
+    def app(self) -> "ChatBKServer":
+        return self.server.app_server
+
+    def _send_bytes(
+        self,
+        status: int,
+        data: bytes,
+        content_type: str,
+        extra_headers: dict[str, str] | None = None,
+        head_only: bool = False,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if extra_headers:
+            for key, val in extra_headers.items():
+                self.send_header(key, val)
+        self.end_headers()
+        if not head_only and data:
+            self.wfile.write(data)
+
+    def _send_json(self, status: int, payload: Any, head_only: bool = False) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(
+            status,
+            body,
+            "application/json; charset=utf-8",
+            extra_headers={"Cache-Control": "no-store"},
+            head_only=head_only,
+        )
+
+    def _read_json_body(self) -> dict[str, Any]:
+        length = _parse_int_param(self.headers.get("Content-Length"), 0, minimum=0)
+        if length > MAX_JSON_BODY_BYTES:
+            raise ValueError("Слишком большой размер JSON-запроса.")
+        if length == 0:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Некорректный JSON в теле запроса: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ValueError("Ожидался JSON-объект.")
+        return data
+
+    def _stream_file(
+        self,
+        file_path: Path,
+        content_type: str | None = None,
+        support_range: bool = False,
+        extra_headers: dict[str, str] | None = None,
+        head_only: bool = False,
+    ) -> None:
+        fs_path = safe_fs_path(file_path)
+        if not fs_path.is_file():
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Файл не найден."}, head_only=head_only)
+            return
+
+        file_size = fs_path.stat().st_size
+        mime = content_type or guess_mime_type(file_path)
+        headers: dict[str, str] = {
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+        }
+        if extra_headers:
+            headers.update(extra_headers)
+
+        range_header = self.headers.get("Range") if support_range else None
+        if support_range:
+            headers["Accept-Ranges"] = "bytes"
+
+        if range_header:
+            parsed_range = parse_range_header(range_header, file_size)
+            if parsed_range is None:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            start, end = parsed_range
+            length = end - start + 1
+            self.send_response(HTTPStatus.PARTIAL_CONTENT)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+            self.send_header("Content-Length", str(length))
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.end_headers()
+            if head_only:
+                return
+            with open(fs_path, "rb") as fp:
+                fp.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fp.read(min(CHUNK_SIZE, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            return
+
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(file_size))
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        if head_only:
+            return
+        with open(fs_path, "rb") as fp:
+            while True:
+                chunk = fp.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+
+    def do_HEAD(self) -> None:
+        self._dispatch("HEAD")
+
+    def do_GET(self) -> None:
+        self._dispatch("GET")
+
+    def do_POST(self) -> None:
+        self._dispatch("POST")
+
+    def do_DELETE(self) -> None:
+        self._dispatch("DELETE")
+
+    def _dispatch(self, method: str) -> None:
+        try:
+            self._handle_request(method)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except Exception as exc:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": f"Внутренняя ошибка сервера: {exc}"},
+            )
+
+    def _handle_request(self, method: str) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        raw_path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        head_only = method == "HEAD"
+
+        def qget(name: str, default: str | None = None) -> str | None:
+            vals = query.get(name)
+            return vals[0] if vals else default
+
+        # --- Страница и статика ---
+        if method in ("GET", "HEAD") and raw_path in ("/", "/index.html"):
+            index_path = self.app.templates_dir / "index.html"
+            if not index_path.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Шаблон index.html не найден."})
+                return
+            html_bytes = index_path.read_bytes()
+            self._send_bytes(
+                HTTPStatus.OK,
+                html_bytes,
+                "text/html; charset=utf-8",
+                extra_headers={
+                    "Content-Security-Policy": STRICT_CSP,
+                    "Cache-Control": "no-store",
+                },
+                head_only=head_only,
+            )
+            return
+
+        if method in ("GET", "HEAD") and raw_path.startswith("/static/"):
+            rel = urllib.parse.unquote(raw_path[len("/static/"):]).lstrip("/")
+            if not rel or ".." in Path(rel).parts or "/" in rel or "\\" in rel:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Недопустимый путь к статическому файлу."})
+                return
+            candidate = (self.app.static_dir / rel).resolve()
+            static_root = self.app.static_dir.resolve()
+            try:
+                candidate.relative_to(static_root)
+            except ValueError:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Доступ запрещён."})
+                return
+            self._stream_file(
+                candidate,
+                support_range=False,
+                extra_headers={"Cache-Control": "no-cache"},
+                head_only=head_only,
+            )
+            return
+
+        # --- Медиа с поддержкой Range 206 ---
+        if method in ("GET", "HEAD") and raw_path.startswith("/media/"):
+            relpath = urllib.parse.unquote(raw_path[len("/media/"):]).lstrip("/")
+            if not relpath:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Не указан путь к медиафайлу."})
+                return
+            try:
+                resolved = self.app.media_store.resolve_path(relpath)
+            except ValueError:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Недопустимый путь к медиафайлу."})
+                return
+            self._stream_file(
+                resolved,
+                support_range=True,
+                extra_headers={"Cache-Control": "private, max-age=31536000, immutable"},
+                head_only=head_only,
+            )
+            return
+
+        # --- API: статус ---
+        if method == "GET" and raw_path == "/api/status":
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "version": getattr(chatbk, "__version__", "0.1.0"),
+                    "data_dir": str(self.app.data_dir),
+                    "offline": True,
+                    "stats": self.app.db.get_overview_stats(),
+                    "imports": self.app.db.get_imports_history(),
+                },
+            )
+            return
+
+        # --- API: импорт загрузкой (multipart streaming) ---
+        if method == "POST" and raw_path == "/api/import/upload":
+            content_type = self.headers.get("Content-Type", "")
+            boundary = _extract_boundary(content_type)
+            if not boundary:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {
+                        "error": "Ожидался multipart/form-data с файлами экспорта.",
+                        "guide_key": "general",
+                    },
+                )
+                return
+            content_length = _parse_int_param(self.headers.get("Content-Length"), -1, minimum=-1)
+            if content_length <= 0:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {
+                        "error": "Пустой запрос загрузки. Выберите файл или папку с экспортом.",
+                        "guide_key": "general",
+                    },
+                )
+                return
+
+            temp_dir = Path(tempfile.mkdtemp(prefix="chatbk_upload_", dir=self.app.temp_root))
+            try:
+                fields, saved_parts = parse_multipart_stream(
+                    self.rfile,
+                    content_length,
+                    boundary,
+                    temp_dir,
+                )
+                if not saved_parts:
+                    shutil.rmtree(temp_dir, ignore_errors=True)
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {
+                            "error": "Не получено ни одного файла для импорта.",
+                            "guide_key": "general",
+                        },
+                    )
+                    return
+
+                input_path = _assemble_uploaded_tree(temp_dir, fields, saved_parts)
+                source_hint_list = fields.get("source_hint")
+                source_hint = source_hint_list[0].strip() if source_hint_list else None
+                if source_hint in ("", "auto", "null"):
+                    source_hint = None
+
+                job_id = self.app.jobs.start_job(
+                    input_path=input_path,
+                    source_hint=source_hint,
+                    cleanup_dir=temp_dir,
+                )
+            except Exception:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                raise
+
+            self._send_json(HTTPStatus.OK, {"job_id": job_id})
+            return
+
+        # --- API: импорт локального пути (zero-copy) ---
+        if method == "POST" and raw_path == "/api/import/path":
+            body = self._read_json_body()
+            raw_local_path = str(body.get("path") or "").strip()
+            # Снимаем обрамляющие кавычки (частый случай после «Копировать как путь» в Windows)
+            if len(raw_local_path) >= 2 and raw_local_path[0] == raw_local_path[-1] and raw_local_path[0] in ('"', "'"):
+                raw_local_path = raw_local_path[1:-1].strip()
+            if not raw_local_path:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Укажите путь к файлу или папке экспорта.", "guide_key": "general"},
+                )
+                return
+            local_path = Path(raw_local_path).expanduser()
+            if not safe_fs_path(local_path).exists():
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {
+                        "error": f"Путь не найден на диске: {raw_local_path}",
+                        "guide_key": "general",
+                    },
+                )
+                return
+            source_hint = body.get("source_hint")
+            if isinstance(source_hint, str):
+                source_hint = source_hint.strip() or None
+                if source_hint == "auto":
+                    source_hint = None
+            else:
+                source_hint = None
+
+            job_id = self.app.jobs.start_job(
+                input_path=local_path,
+                source_hint=source_hint,
+                cleanup_dir=None,
+            )
+            self._send_json(HTTPStatus.OK, {"job_id": job_id})
+            return
+
+        # --- API: статус задачи импорта ---
+        if method == "GET" and raw_path.startswith("/api/import/status/"):
+            job_id = urllib.parse.unquote(raw_path[len("/api/import/status/"):]).strip("/")
+            status_obj = self.app.jobs.get_status(job_id)
+            if status_obj is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Задача импорта не найдена."})
+                return
+            self._send_json(HTTPStatus.OK, status_obj)
+            return
+
+        # --- API: список чатов ---
+        if method == "GET" and raw_path == "/api/chats":
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "chats": self.app.db.list_chats(),
+                    "raw_chats": self.app.db.list_raw_chats(),
+                },
+            )
+            return
+
+        # --- API: список авторов по всему архиву или конкретному чату ---
+        if method == "GET" and raw_path == "/api/authors":
+            target_id = qget("target_id") or None
+            self._send_json(HTTPStatus.OK, {"authors": self.app.db.list_authors(target_id)})
+            return
+
+        # --- API: подресурсы чата /api/chats/<target_id>/... ---
+        if method == "GET" and raw_path.startswith("/api/chats/"):
+            tail = raw_path[len("/api/chats/"):]
+            parts = tail.split("/")
+            if len(parts) == 2:
+                target_id = urllib.parse.unquote(parts[0])
+                action = parts[1]
+
+                if action == "messages":
+                    if self.app.db.get_chat(target_id) is None:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Чат не найден."})
+                        return
+                    offset = _parse_int_param(qget("offset"), 0, minimum=0)
+                    limit = _parse_int_param(qget("limit"), 100, minimum=1, maximum=500)
+                    around = _parse_optional_int(qget("around"))
+                    result = self.app.db.get_messages(
+                        target_id,
+                        offset=offset,
+                        limit=limit,
+                        around_msg_id=around,
+                    )
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+
+                if action == "authors":
+                    if self.app.db.get_chat(target_id) is None:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Чат не найден."})
+                        return
+                    self._send_json(HTTPStatus.OK, {"authors": self.app.db.list_authors(target_id)})
+                    return
+
+                if action == "stats":
+                    if self.app.db.get_chat(target_id) is None:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Чат не найден."})
+                        return
+                    try:
+                        from chatbk.core.stats import compute_chat_stats
+                    except ImportError:
+                        self._send_json(
+                            HTTPStatus.NOT_IMPLEMENTED,
+                            {"error": "Модуль статистики ещё не подключён."},
+                        )
+                        return
+                    stats_data = compute_chat_stats(self.app.db, target_id)
+                    self._send_json(HTTPStatus.OK, stats_data)
+                    return
+
+        # --- API: полнотекстовый поиск ---
+        if method == "GET" and raw_path == "/api/search":
+            q = qget("q", "") or ""
+            target_id = (qget("target_id") or "").strip() or None
+            author = (qget("author") or "").strip() or None
+            date_from = _parse_date_param(qget("date_from"), is_end=False)
+            date_to = _parse_date_param(qget("date_to"), is_end=True)
+            filter_type = (qget("type") or "").strip() or None
+            if filter_type == "all":
+                filter_type = None
+            offset = _parse_int_param(qget("offset"), 0, minimum=0)
+            limit = _parse_int_param(qget("limit"), 50, minimum=1, maximum=200)
+            result = self.app.db.search_messages(
+                query=q,
+                target_id=target_id,
+                author=author,
+                date_from=date_from,
+                date_to=date_to,
+                filter_type=filter_type,
+                offset=offset,
+                limit=limit,
+            )
+            self._send_json(HTTPStatus.OK, result)
+            return
+
+        # --- API: склейка чатов ---
+        if method == "GET" and raw_path == "/api/merge/suggestions":
+            self._send_json(HTTPStatus.OK, {"suggestions": suggest_merges(self.app.db)})
+            return
+
+        if method == "POST" and raw_path == "/api/merge":
+            body = self._read_json_body()
+            raw_ids = body.get("chat_ids")
+            title = str(body.get("title") or "").strip()
+            author_mapping = body.get("author_mapping")
+
+            if not isinstance(raw_ids, list) or len(raw_ids) < 2:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Выберите как минимум два чата для объединения."},
+                )
+                return
+            try:
+                chat_ids = [int(cid) for cid in raw_ids]
+            except (TypeError, ValueError):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Некорректные идентификаторы чатов."})
+                return
+            if not title:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Укажите название для объединённого чата."},
+                )
+                return
+
+            clean_mapping: list[dict[str, str]] | None = None
+            if isinstance(author_mapping, list):
+                clean_mapping = []
+                for item in author_mapping:
+                    if not isinstance(item, dict):
+                        continue
+                    src = str(item.get("source") or "").strip()
+                    orig = str(item.get("original_author") or "").strip()
+                    canon = str(item.get("canonical_author") or "").strip()
+                    if src and orig and canon:
+                        clean_mapping.append(
+                            {
+                                "source": src,
+                                "original_author": orig,
+                                "canonical_author": canon,
+                            }
+                        )
+
+            group_id = merge_chats(
+                self.app.db,
+                chat_ids=chat_ids,
+                title=title,
+                author_mapping=clean_mapping,
+            )
+            self._send_json(
+                HTTPStatus.OK,
+                {"group_id": group_id, "target_id": f"g:{group_id}"},
+            )
+            return
+
+        if method == "DELETE" and raw_path.startswith("/api/merge/"):
+            raw_gid = urllib.parse.unquote(raw_path[len("/api/merge/"):]).strip("/")
+            if raw_gid.startswith("g:"):
+                raw_gid = raw_gid[2:]
+            try:
+                group_id = int(raw_gid)
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Некорректный ID группы."})
+                return
+            unmerge_group(self.app.db, group_id)
+            self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        # --- API: экспорт портативного архива (Stage 5) ---
+        if method == "POST" and raw_path == "/api/export/portable":
+            try:
+                from chatbk.export.portable import export_portable_archive
+            except ImportError:
+                self._send_json(
+                    HTTPStatus.NOT_IMPLEMENTED,
+                    {"error": "Модуль портативного экспорта ещё не подключён."},
+                )
+                return
+
+            body = self._read_json_body()
+            target_ids = body.get("target_ids")
+            if target_ids is not None and not isinstance(target_ids, list):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Поле target_ids должно быть списком."})
+                return
+            as_zip = bool(body.get("as_zip", True))
+            raw_out_dir = body.get("output_dir")
+            out_dir_str = str(raw_out_dir).strip() if raw_out_dir else ""
+            if len(out_dir_str) >= 2 and out_dir_str[0] == out_dir_str[-1] and out_dir_str[0] in ('"', "'"):
+                out_dir_str = out_dir_str[1:-1].strip()
+
+            cleanup_dir: Path | None = None
+            if out_dir_str:
+                out_dir = Path(out_dir_str).expanduser()
+                out_dir.mkdir(parents=True, exist_ok=True)
+            else:
+                cleanup_dir = Path(tempfile.mkdtemp(prefix="chatbk_portable_", dir=self.app.temp_root))
+                out_dir = cleanup_dir
+
+            try:
+                export_res = export_portable_archive(
+                    self.app.db,
+                    self.app.media_store,
+                    out_dir,
+                    target_ids=target_ids,
+                    as_zip=as_zip,
+                )
+            except Exception:
+                if cleanup_dir is not None:
+                    shutil.rmtree(cleanup_dir, ignore_errors=True)
+                raise
+
+            res_path: Path | None = None
+            if isinstance(export_res, (str, Path)):
+                res_path = Path(export_res)
+            elif isinstance(export_res, dict):
+                for k in ("zip_path", "path", "output_path", "archive_path"):
+                    if export_res.get(k):
+                        res_path = Path(export_res[k])
+                        break
+
+            if cleanup_dir is not None and res_path is not None and res_path.is_file():
+                dl_name = res_path.name if res_path.suffix else "ЧатБК_архив.zip"
+                token = self.app.downloads.register(res_path, dl_name, cleanup_dir=cleanup_dir)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "download_url": f"/api/download/{token}",
+                        "filename": dl_name,
+                        "path": str(res_path),
+                    },
+                )
+                return
+
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "path": str(res_path or out_dir),
+                    "result": export_res if isinstance(export_res, dict) else {"path": str(res_path or out_dir)},
+                },
+            )
+            return
+
+        # --- API: скачивание сгенерированного архива по токену ---
+        if method in ("GET", "HEAD") and raw_path.startswith("/api/download/"):
+            token = urllib.parse.unquote(raw_path[len("/api/download/"):]).strip("/")
+            found = self.app.downloads.get(token)
+            if found is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Ссылка для скачивания устарела или не найдена."})
+                return
+            file_path, filename = found
+            self._stream_file(
+                file_path,
+                support_range=False,
+                extra_headers={
+                    "Content-Disposition": make_content_disposition(filename),
+                    "Cache-Control": "no-store",
+                },
+                head_only=head_only,
+            )
+            return
+
+        # --- API: экспорт одного чата в TXT / CSV / PDF (Stage 5) ---
+        if method == "GET" and raw_path.startswith("/api/export/chat/"):
+            target_id = urllib.parse.unquote(raw_path[len("/api/export/chat/"):]).strip("/")
+            fmt = (qget("format") or "txt").strip().lower()
+            if fmt not in ("txt", "csv", "pdf"):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Неподдерживаемый формат. Доступны: txt, csv, pdf."},
+                )
+                return
+            chat = self.app.db.get_chat(target_id)
+            if chat is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Чат не найден."})
+                return
+
+            exporter_fn = self._resolve_chat_exporter(fmt)
+            if exporter_fn is None:
+                self._send_json(
+                    HTTPStatus.NOT_IMPLEMENTED,
+                    {"error": f"Модуль экспорта в {fmt.upper()} ещё не подключён."},
+                )
+                return
+
+            chat_title = sanitize_filename(str(chat.get("title") or "chat"), "chat")
+            filename = f"{chat_title}.{fmt}"
+            tmp_dir = Path(tempfile.mkdtemp(prefix="chatbk_export_", dir=self.app.temp_root))
+            out_path = tmp_dir / filename
+            try:
+                self._invoke_chat_exporter(exporter_fn, target_id, out_path)
+                if not out_path.is_file():
+                    self._send_json(
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                        {"error": "Экспортёр не создал итоговый файл."},
+                    )
+                    return
+                self._stream_file(
+                    out_path,
+                    content_type=EXTRA_MIME_TYPES.get(f".{fmt}"),
+                    support_range=False,
+                    extra_headers={
+                        "Content-Disposition": make_content_disposition(filename),
+                        "Cache-Control": "no-store",
+                    },
+                )
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Ресурс не найден."})
+
+    def _resolve_chat_exporter(self, fmt: str) -> Any:
+        try:
+            if fmt == "txt":
+                from chatbk.export import txt as mod
+
+                return getattr(mod, "export_chat_txt", None)
+            if fmt == "csv":
+                from chatbk.export import txt as mod
+
+                return getattr(mod, "export_chat_csv", None)
+            if fmt == "pdf":
+                from chatbk.export import pdf as mod
+
+                return getattr(mod, "export_chat_pdf", None)
+        except ImportError:
+            return None
+        return None
+
+    def _invoke_chat_exporter(self, fn: Any, target_id: str, out_path: Path) -> Any:
+        sig = inspect.signature(fn)
+        params = list(sig.parameters.keys())
+        if "media_store" in params:
+            return fn(self.app.db, self.app.media_store, target_id, out_path)
+        return fn(self.app.db, target_id, out_path)
+
+
+class ChatBKServer:
+    """Управляемый локальный сервер «Чат БК» (строго 127.0.0.1)."""
+
+    def __init__(
+        self,
+        data_dir: Path,
+        host: str = "127.0.0.1",
+        port: int = 0,
+    ) -> None:
+        normalized_host = "127.0.0.1" if host == "localhost" else host
+        if normalized_host not in ("127.0.0.1", "::1"):
+            raise ValueError(
+                f"Сервер Чат БК работает только на локальном интерфейсе 127.0.0.1 (передано: {host!r})."
+            )
+
+        self.data_dir = Path(data_dir).expanduser().resolve()
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.temp_root = self.data_dir / ".tmp"
+        self.temp_root.mkdir(parents=True, exist_ok=True)
+
+        self.templates_dir = get_web_resource_dir("templates")
+        self.static_dir = get_web_resource_dir("static")
+
+        self.db = ArchiveDB(self.data_dir / "archive.db")
+        self.media_store = MediaStore(self.data_dir / "media")
+        self.jobs = ImportJobManager(self.db, self.media_store)
+        self.downloads = DownloadManager()
+
+        self.httpd = _ChatBKHTTPServer((normalized_host, port), self)
+        bound_host, bound_port = self.httpd.server_address[:2]
+        self.host = str(bound_host)
+        self.port = int(bound_port)
+        self._thread: threading.Thread | None = None
+        self._closed = False
+
+    @property
+    def url(self) -> str:
+        return f"http://{self.host}:{self.port}"
+
+    def start_background(self) -> str:
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(
+                target=self.httpd.serve_forever,
+                kwargs={"poll_interval": 0.15},
+                name=f"chatbk-http-{self.port}",
+                daemon=True,
+            )
+            self._thread.start()
+        return self.url
+
+    def serve_forever(self) -> None:
+        self.httpd.serve_forever(poll_interval=0.2)
+
+    def shutdown(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.httpd.shutdown()
+        except Exception:
+            pass
+        try:
+            self.httpd.server_close()
+        except Exception:
+            pass
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=3.0)
+        self.jobs.wait_all(timeout=5.0)
+        self.downloads.cleanup_all()
+        try:
+            self.db.close()
+        except Exception:
+            pass
+        shutil.rmtree(self.temp_root, ignore_errors=True)
+
+    def __enter__(self) -> "ChatBKServer":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.shutdown()
+
+
+def create_server(
+    data_dir: Path | str,
+    host: str = "127.0.0.1",
+    port: int = 0,
+) -> ChatBKServer:
+    """Создаёт настроенный экземпляр локального сервера Чат БК."""
+    return ChatBKServer(data_dir=Path(data_dir), host=host, port=port)
