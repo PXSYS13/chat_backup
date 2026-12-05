@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://pxsys13.github.io/chat_backup/sitemap.xml

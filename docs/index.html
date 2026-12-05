@@ -1,0 +1,1369 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Чат БК — локальный офлайн-архив и резервная копия переписок WhatsApp и Telegram</title>
+  <meta name="description" content="Бесплатная программа «Чат БК»: сохранить переписку WhatsApp и бэкап Telegram локально на ПК. Офлайн архив чатов с поиском для Windows, macOS и Linux.">
+  <meta name="keywords" content="сохранить переписку WhatsApp, бэкап Telegram, резервная копия чатов, офлайн архив чатов, просмотр экспорта WhatsApp, просмотр result.json Telegram, объединить чаты WhatsApp Telegram, Чат БК, whatsapp backup, telegram backup, offline chat viewer, Windows, macOS, Linux">
+  <meta name="author" content="Дава (PXSYS13)">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#2563eb" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b1120" media="(prefers-color-scheme: dark)">
+  <link rel="canonical" href="https://pxsys13.github.io/chat_backup/">
+
+  <!-- OpenGraph -->
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="ru_RU">
+  <meta property="og:site_name" content="Чат БК">
+  <meta property="og:title" content="Чат БК — локальный офлайн-архив и резервная копия переписок WhatsApp и Telegram">
+  <meta property="og:description" content="Бесплатная программа «Чат БК»: сохранить переписку WhatsApp и бэкап Telegram локально на ПК. Офлайн архив чатов с поиском для Windows, macOS и Linux.">
+  <meta property="og:url" content="https://pxsys13.github.io/chat_backup/">
+  <meta property="og:image" content="https://pxsys13.github.io/chat_backup/social-preview.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="Чат БК — локальный офлайн-архив и поиск по перепискам WhatsApp и Telegram">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Чат БК — локальный офлайн-архив переписок WhatsApp и Telegram">
+  <meta name="twitter:description" content="Бесплатная программа «Чат БК»: сохранить переписку WhatsApp и бэкап Telegram локально на ПК. Офлайн архив чатов с поиском для Windows, macOS и Linux.">
+  <meta name="twitter:image" content="https://pxsys13.github.io/chat_backup/social-preview.png">
+
+  <!-- Inline SVG Favicon (0 внешних запросов) -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232563eb'/%3E%3Cstop offset='100%25' stop-color='%237c3aed'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M16 20c0-3.3 2.7-6 6-6h20c3.3 0 6 2.7 6 6v16c0 3.3-2.7 6-6 6H28l-9 7v-7h-1c-1.1 0-2-.9-2-2V20z' fill='%23fff'/%3E%3Ccircle cx='25' cy='28' r='2.8' fill='%232563eb'/%3E%3Ccircle cx='32' cy='28' r='2.8' fill='%234f46e5'/%3E%3Ccircle cx='39' cy='28' r='2.8' fill='%237c3aed'/%3E%3C/svg%3E">
+
+  <!-- Structured Data (JSON-LD) -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://pxsys13.github.io/chat_backup/#software",
+        "name": "Чат БК",
+        "alternateName": "Chat BK",
+        "description": "Бесплатная локальная программа с открытым исходным кодом для резервного копирования, офлайн-просмотра, полнотекстового поиска и объединения переписок WhatsApp и Telegram на компьютере (Windows, macOS, Linux).",
+        "url": "https://pxsys13.github.io/chat_backup/",
+        "downloadUrl": "https://github.com/PXSYS13/chat_backup/releases/latest",
+        "codeRepository": "https://github.com/PXSYS13/chat_backup",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Windows, macOS, Linux",
+        "softwareVersion": "0.1.0",
+        "inLanguage": "ru",
+        "isAccessibleForFree": true,
+        "license": "https://opensource.org/licenses/MIT",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "RUB"
+        },
+        "author": {
+          "@type": "Person",
+          "name": "Дава (PXSYS13)",
+          "url": "https://github.com/PXSYS13",
+          "sameAs": [
+            "https://github.com/PXSYS13",
+            "https://t.me/davronsv"
+          ]
+        },
+        "image": "https://pxsys13.github.io/chat_backup/social-preview.png",
+        "screenshot": [
+          "https://pxsys13.github.io/chat_backup/screenshots/chatbk-main-light.png",
+          "https://pxsys13.github.io/chat_backup/screenshots/chatbk-main-dark.png",
+          "https://pxsys13.github.io/chat_backup/screenshots/chatbk-import.png",
+          "https://pxsys13.github.io/chat_backup/screenshots/chatbk-phone-qr.png",
+          "https://pxsys13.github.io/chat_backup/screenshots/chatbk-phone-mobile.png",
+          "https://pxsys13.github.io/chat_backup/screenshots/chatbk-search.png",
+          "https://pxsys13.github.io/chat_backup/screenshots/chatbk-merge.png",
+          "https://pxsys13.github.io/chat_backup/screenshots/chatbk-stats.png",
+          "https://pxsys13.github.io/chat_backup/screenshots/chatbk-export.png",
+          "https://pxsys13.github.io/chat_backup/screenshots/chatbk-portable.png"
+        ],
+        "featureList": [
+          "Офлайн-просмотр переписок WhatsApp и Telegram с фото, видео, голосовыми, кружками и реакциями",
+          "Плавный виртуальный скролл на 500 000+ сообщений и светлая/тёмная тема",
+          "Передача экспортов с iPhone и Android по домашнему Wi-Fi через QR-код без кабеля и облаков",
+          "Полнотекстовый поиск SQLite FTS5 с поддержкой ё/е, фильтров по автору, датам и типу вложений",
+          "Объединение переписок WhatsApp и Telegram в одну хронологическую ленту с сопоставлением авторов",
+          "Повторный импорт без дубликатов сообщений и дедупликация медиа по SHA-256",
+          "Портативный офлайн-архив HTML (file://) и экспорт в PDF, TXT и CSV для Excel",
+          "100% локальная работа на 127.0.0.1 без телеметрии и внешних сетевых запросов"
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://pxsys13.github.io/chat_backup/#faq",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Как сохранить переписку WhatsApp на компьютер вместе с фото и голосовыми?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "В WhatsApp на Android нажмите три точки ⋮ → Ещё → Экспорт чата → Прикрепить файлы. На iPhone откройте чат, нажмите на имя контакта сверху, пролистайте вниз → Экспорт чата → Прикрепить медиа → Сохранить в Файлы. Затем в «Чат БК» нажмите «С телефона (QR)», отсканируйте QR-код камерой и выберите сохранённый .zip — архив передастся по локальному Wi-Fi и сразу импортируется."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Почему WhatsApp экспортирует не все сообщения и как сохранить всю историю?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Это ограничение самого WhatsApp: за один экспорт приложение выгружает примерно до 10 000 последних сообщений с медиафайлами или до 40 000 сообщений без медиа. Чтобы накопить полную историю за годы, периодически делайте свежий экспорт и загружайте его в «Чат БК» — программа автоматически склеит новые периоды со старыми без дубликатов."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Как сделать резервную копию и просмотр экспорта Telegram (result.json) без интернета?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Откройте настольное приложение Telegram Desktop → Настройки → Продвинутые настройки → Экспорт данных из Telegram (или ⋮ → Экспорт истории чата внутри одного диалога). Обязательно выберите формат «Машиночитаемый JSON», отметьте нужные типы вложений и нажмите «Экспортировать». Полученную папку с файлом result.json перетащите в «Чат БК» или укажите путь в поле «Импортировать с диска» для многогигабайтных архивов."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Можно ли объединить переписку с одним человеком из WhatsApp и Telegram?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Да. Откройте раздел «Объединить» в «Чат БК», выберите два или более чатов (или примите автоматическое предложение), при необходимости сопоставьте разные имена одного участника в таблице и нажмите «Объединить выбранные чаты». Все сообщения выстроятся в единую хронологию, а исходные чаты сохранятся — объединение в любой момент можно отменить кнопкой «Разъединить»."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Безопасно ли хранить личные переписки в «Чат БК» и передавать их по Wi-Fi через QR-код?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Программа работает на 100% локально, слушает только адрес 127.0.0.1 и не делает ни одного запроса в интернет. При включении режима «С телефона (QR)» открывается отдельный временный приёмник по случайной одноразовой ссылке, который принимает только новые файлы (доступ к вашему архиву с телефона закрыт) и автоматически выключается через 15 минут. Весь исходный код открыт под лицензией MIT."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Как обновить архив через месяц без дубликатов и перенести его на флешку?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Просто загрузите свежий экспорт из WhatsApp или Telegram в ту же базу «Чат БК»: программа пропустит уже сохранённые сообщения и одинаковые медиафайлы (проверка по SHA-256) и допишет только новое. Чтобы перенести переписки на флешку, нажмите «Экспорт» → «Создать портативный архив» — получится папка или ZIP с файлом index.html, который открывается двойным кликом в любом браузере через file:// без самой программы."
+            }
+          }
+        ]
+      },
+      {
+        "@type": "HowTo",
+        "@id": "https://pxsys13.github.io/chat_backup/#howto",
+        "name": "Как сделать локальную резервную копию переписок WhatsApp и Telegram в Чат БК",
+        "description": "Четыре простых шага, чтобы сохранить переписки, фото и голосовые из WhatsApp и Telegram на свой компьютер с быстрым офлайн-поиском.",
+        "totalTime": "PT5M",
+        "image": "https://pxsys13.github.io/chat_backup/screenshots/chatbk-main-light.png",
+        "step": [
+          {
+            "@type": "HowToStep",
+            "position": 1,
+            "name": "Скачайте и запустите «Чат БК»",
+            "text": "Загрузите готовую сборку для Windows (ChatBK.exe), macOS (ChatBK-macos-arm64.zip или ChatBK-macos-x64.zip) или Linux (ChatBK-linux-x86_64.tar.gz) со страницы Releases и запустите программу. Она откроется в браузере по локальному адресу http://127.0.0.1:8765."
+          },
+          {
+            "@type": "HowToStep",
+            "position": 2,
+            "name": "Выгрузите переписку из WhatsApp или Telegram Desktop",
+            "text": "В WhatsApp на телефоне откройте чат и выберите «Экспорт чата» → «Прикрепить файлы», сохранив .zip. В Telegram Desktop на ПК откройте экспорт истории или данных аккаунта, выберите формат «Машиночитаемый JSON» и отметьте нужные типы медиа."
+          },
+          {
+            "@type": "HowToStep",
+            "position": 3,
+            "name": "Импортируйте архив перетаскиванием или с телефона по Wi-Fi QR",
+            "text": "Перетащите папку или .zip в окно «Чат БК», укажите путь с диска для больших экспортов Telegram либо нажмите «С телефона (QR)», чтобы отправить .zip WhatsApp со смартфона напрямую по локальному Wi-Fi."
+          },
+          {
+            "@type": "HowToStep",
+            "position": 4,
+            "name": "Ищите, объединяйте чаты и делайте портативные копии",
+            "text": "Пользуйтесь мгновенным поиском с учётом ё/е, при желании объедините переписки WhatsApp и Telegram с одним собеседником и выгрузите автономный офлайн-архив (index.html) или PDF/TXT/CSV для хранения на внешнем диске."
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --bg-alt: #f1f5f9;
+      --surface: #ffffff;
+      --surface-soft: #f8fafc;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-2: #7c3aed;
+      --accent-soft: rgba(37, 99, 235, 0.1);
+      --green: #15803d;
+      --green-soft: rgba(22, 163, 74, 0.12);
+      --orange: #ea580c;
+      --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 12px 32px rgba(15, 23, 42, 0.08);
+      --shadow-lg: 0 24px 56px rgba(15, 23, 42, 0.12);
+      --radius: 16px;
+      --radius-sm: 10px;
+      --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --max-w: 1140px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #0b1120;
+        --bg-alt: #0f172a;
+        --surface: #152036;
+        --surface-soft: #1a2842;
+        --border: #243350;
+        --border-strong: #33486e;
+        --text: #f1f5f9;
+        --text-secondary: #cbd5e1;
+        --text-muted: #94a3b8;
+        --accent: #3b82f6;
+        --accent-hover: #60a5fa;
+        --accent-2: #8b5cf6;
+        --accent-soft: rgba(59, 130, 246, 0.18);
+        --green: #4ade80;
+        --green-soft: rgba(34, 197, 94, 0.16);
+        --orange: #fb923c;
+        --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.25);
+        --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.36);
+        --shadow-lg: 0 26px 64px rgba(0, 0, 0, 0.48);
+      }
+    }
+
+    :root[data-theme="dark"] {
+      --bg: #0b1120;
+      --bg-alt: #0f172a;
+      --surface: #152036;
+      --surface-soft: #1a2842;
+      --border: #243350;
+      --border-strong: #33486e;
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --accent-2: #8b5cf6;
+      --accent-soft: rgba(59, 130, 246, 0.18);
+      --green: #4ade80;
+      --green-soft: rgba(34, 197, 94, 0.16);
+      --orange: #fb923c;
+      --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.25);
+      --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.36);
+      --shadow-lg: 0 26px 64px rgba(0, 0, 0, 0.48);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+
+    img {
+      max-width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.9em;
+      padding: 0.12em 0.4em;
+      border-radius: 6px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+    }
+
+    .container {
+      width: 100%;
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Header / Nav */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .nav-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 64px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--text);
+      font-weight: 800;
+      font-size: 1.15rem;
+      letter-spacing: -0.02em;
+    }
+
+    .brand:hover {
+      text-decoration: none;
+    }
+
+    .brand svg {
+      width: 34px;
+      height: 34px;
+      flex-shrink: 0;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 0.94rem;
+      font-weight: 500;
+    }
+
+    .nav-links a {
+      color: var(--text-secondary);
+    }
+
+    .nav-links a:hover {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .theme-toggle {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-secondary);
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .theme-toggle:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 20px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 0.98rem;
+      line-height: 1.2;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: transform 0.12s ease, background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+      text-decoration: none;
+    }
+
+    .btn:hover {
+      text-decoration: none;
+      transform: translateY(-1px);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: #ffffff;
+      box-shadow: 0 8px 22px rgba(37, 99, 235, 0.28);
+    }
+
+    .btn-primary:hover {
+      box-shadow: 0 12px 28px rgba(37, 99, 235, 0.36);
+    }
+
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .btn-sm {
+      padding: 9px 14px;
+      font-size: 0.9rem;
+      border-radius: 10px;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 56px 0 48px;
+      background:
+        radial-gradient(circle at 20% 0%, rgba(37, 99, 235, 0.12), transparent 46%),
+        radial-gradient(circle at 82% 10%, rgba(124, 58, 237, 0.1), transparent 44%);
+    }
+
+    .hero-inner {
+      text-align: center;
+      max-width: 860px;
+      margin: 0 auto 38px;
+    }
+
+    .pill-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: var(--green-soft);
+      color: var(--green);
+      font-size: 0.88rem;
+      font-weight: 700;
+      margin-bottom: 18px;
+    }
+
+    .hero h1 {
+      margin: 0 0 16px;
+      font-size: clamp(2rem, 4.4vw, 3.25rem);
+      line-height: 1.12;
+      letter-spacing: -0.03em;
+    }
+
+    .hero-lead {
+      margin: 0 auto 28px;
+      max-width: 720px;
+      font-size: clamp(1.04rem, 1.8vw, 1.22rem);
+      color: var(--text-secondary);
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .platform-hints {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px 18px;
+      font-size: 0.88rem;
+      color: var(--text-muted);
+      margin-top: 12px;
+    }
+
+    .hero-frame {
+      border-radius: 18px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      box-shadow: var(--shadow-lg);
+    }
+
+    /* Sections */
+    .section {
+      padding: 64px 0;
+    }
+
+    .section-alt {
+      background: var(--bg-alt);
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .section-head {
+      max-width: 740px;
+      margin: 0 auto 40px;
+      text-align: center;
+    }
+
+    .section-head h2 {
+      margin: 0 0 10px;
+      font-size: clamp(1.55rem, 3vw, 2.2rem);
+      letter-spacing: -0.025em;
+      line-height: 1.2;
+    }
+
+    .section-head p {
+      margin: 0;
+      color: var(--text-secondary);
+      font-size: 1.03rem;
+    }
+
+    /* Features grid */
+    .features-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 20px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .feature-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 14px;
+    }
+
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 1.12rem;
+      letter-spacing: -0.015em;
+    }
+
+    .card p {
+      margin: 0;
+      color: var(--text-secondary);
+      font-size: 0.95rem;
+    }
+
+    /* Visual gallery */
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 24px;
+    }
+
+    .shot-card {
+      margin: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      box-shadow: var(--shadow-md);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .shot-card.shot-wide {
+      grid-column: 1 / -1;
+    }
+
+    .shot-media {
+      background: var(--surface-soft);
+      border-bottom: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .shot-media img {
+      width: 100%;
+    }
+
+    .shot-phone-pair {
+      display: grid;
+      grid-template-columns: 1.85fr 1fr;
+      gap: 16px;
+      padding: 18px;
+      align-items: center;
+      background: var(--surface-soft);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .shot-phone-pair img {
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-sm);
+      margin: 0 auto;
+    }
+
+    .shot-phone-pair .mobile-shot {
+      max-height: 430px;
+      width: auto;
+    }
+
+    .shot-card figcaption {
+      padding: 18px 20px;
+    }
+
+    .shot-title {
+      display: block;
+      font-weight: 700;
+      font-size: 1.05rem;
+      margin-bottom: 5px;
+      color: var(--text);
+    }
+
+    .shot-desc {
+      display: block;
+      font-size: 0.93rem;
+      color: var(--text-secondary);
+    }
+
+    /* Export steps */
+    .guides-stack {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 24px;
+    }
+
+    .guide-row {
+      display: grid;
+      grid-template-columns: 1fr 1.25fr;
+      gap: 24px;
+      align-items: center;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .guide-badge {
+      display: inline-block;
+      font-size: 0.8rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 10px;
+    }
+
+    .guide-badge.wa {
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
+    .guide-badge.tg {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .guide-row h3 {
+      margin: 0 0 10px;
+      font-size: 1.24rem;
+    }
+
+    .guide-row ol {
+      margin: 0;
+      padding-left: 20px;
+      color: var(--text-secondary);
+      font-size: 0.95rem;
+    }
+
+    .guide-row li + li {
+      margin-top: 7px;
+    }
+
+    .guide-figure {
+      margin: 0;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+    }
+
+    .guide-figure figcaption {
+      padding: 8px 12px;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      border-top: 1px solid var(--border);
+    }
+
+    .callout {
+      margin-top: 24px;
+      padding: 18px 22px;
+      border-radius: var(--radius);
+      background: var(--accent-soft);
+      border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+      color: var(--text);
+      font-size: 0.96rem;
+    }
+
+    /* Privacy */
+    .privacy-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .privacy-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .privacy-card h3 {
+      margin: 0 0 8px;
+      font-size: 1.03rem;
+    }
+
+    .privacy-card p {
+      margin: 0;
+      font-size: 0.92rem;
+      color: var(--text-secondary);
+    }
+
+    /* FAQ */
+    .faq-list {
+      max-width: 860px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .faq-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+
+    .faq-item summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 18px 22px;
+      font-weight: 700;
+      font-size: 1.02rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      user-select: none;
+    }
+
+    .faq-item summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .faq-chevron {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+      color: var(--text-muted);
+      transition: transform 0.2s ease;
+    }
+
+    .faq-item[open] .faq-chevron {
+      transform: rotate(180deg);
+    }
+
+    .faq-answer {
+      padding: 0 22px 18px;
+      color: var(--text-secondary);
+      font-size: 0.96rem;
+      border-top: 1px solid var(--border);
+      padding-top: 14px;
+    }
+
+    /* Download / CTA Banner */
+    .cta-banner {
+      background: linear-gradient(135deg, rgba(37, 99, 235, 0.12), rgba(124, 58, 237, 0.12));
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 38px 28px;
+      text-align: center;
+    }
+
+    .cta-banner h2 {
+      margin: 0 0 10px;
+      font-size: clamp(1.45rem, 2.8vw, 2rem);
+    }
+
+    .cta-banner p {
+      margin: 0 auto 24px;
+      max-width: 640px;
+      color: var(--text-secondary);
+    }
+
+    /* Footer */
+    .site-footer {
+      border-top: 1px solid var(--border);
+      padding: 36px 0 44px;
+      font-size: 0.92rem;
+      color: var(--text-muted);
+    }
+
+    .footer-grid {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 24px;
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 20px;
+    }
+
+    /* Responsive */
+    @media (max-width: 960px) {
+      .features-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .privacy-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .guide-row {
+        grid-template-columns: 1fr;
+      }
+      .shot-phone-pair {
+        grid-template-columns: 1fr;
+      }
+      .nav-links {
+        display: none;
+      }
+    }
+
+    @media (max-width: 680px) {
+      .features-grid,
+      .gallery-grid,
+      .privacy-grid {
+        grid-template-columns: 1fr;
+      }
+      .hero {
+        padding: 36px 0 32px;
+      }
+      .section {
+        padding: 46px 0;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-bar">
+      <a class="brand" href="#top" aria-label="Чат БК — наверх">
+        <svg viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="navBrandGrad" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#2563eb"/>
+              <stop offset="1" stop-color="#7c3aed"/>
+            </linearGradient>
+          </defs>
+          <rect width="64" height="64" rx="16" fill="url(#navBrandGrad)"/>
+          <path d="M16 20c0-3.3 2.7-6 6-6h20c3.3 0 6 2.7 6 6v16c0 3.3-2.7 6-6 6H28l-9 7v-7h-1c-1.1 0-2-.9-2-2V20z" fill="#ffffff"/>
+          <circle cx="25" cy="28" r="2.8" fill="#2563eb"/>
+          <circle cx="32" cy="28" r="2.8" fill="#4f46e5"/>
+          <circle cx="39" cy="28" r="2.8" fill="#7c3aed"/>
+        </svg>
+        <span>Чат БК</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Разделы страницы">
+        <a href="#features">Возможности</a>
+        <a href="#gallery">Скриншоты</a>
+        <a href="#export-guide">Как сделать экспорт</a>
+        <a href="#privacy">Приватность</a>
+        <a href="#faq">Вопросы</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button id="theme-toggle" class="theme-toggle" type="button" title="Переключить тему оформления" aria-label="Переключить тему оформления">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+        </button>
+        <a class="btn btn-primary btn-sm" href="https://github.com/PXSYS13/chat_backup/releases/latest">Скачать</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-inner">
+          <div class="pill-badge">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M10 2L3.5 4.8v4.8c0 4 2.8 7 6.5 8.1 3.7-1.1 6.5-4.1 6.5-8.1V4.8L10 2z"/>
+              <path d="M7.2 10l2 2 3.8-4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>100% локально • без интернета и облака • открытый код MIT</span>
+          </div>
+          <h1>Локальный офлайн-архив переписок WhatsApp и Telegram</h1>
+          <p class="hero-lead">
+            Сохраняйте семейные воспоминания, личные и рабочие чаты с фото, видео и голосовыми на свой компьютер.
+            Мгновенный поиск по всему архиву (<code>ё = е</code>), передача с телефона по Wi-Fi через QR-код, объединение диалогов и автономные копии на флешку.
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="https://github.com/PXSYS13/chat_backup/releases/latest">
+              Скачать для Windows / macOS / Linux
+            </a>
+            <a class="btn btn-secondary" href="https://github.com/PXSYS13/chat_backup/blob/main/docs/INSTRUCTION.md">
+              Инструкция для новичков
+            </a>
+            <a class="btn btn-secondary" href="https://github.com/PXSYS13/chat_backup">
+              Исходный код на GitHub
+            </a>
+          </div>
+          <div class="platform-hints">
+            <span>Windows: <code>ChatBK.exe</code></span>
+            <span>macOS (M1–M4 / Intel): <code>ChatBK.app</code></span>
+            <span>Linux (x86_64): <code>ChatBK</code></span>
+            <span>Версия: <code>v0.1.0</code></span>
+          </div>
+        </div>
+
+        <div class="hero-frame">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="screenshots/chatbk-main-dark.png">
+            <img
+              src="screenshots/chatbk-main-light.png"
+              alt="Главное окно программы Чат БК — локальный просмотр переписок WhatsApp и Telegram с медиафайлами, ответами, реакциями и опросами"
+              fetchpriority="high"
+            >
+          </picture>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Всё для надёжного хранения личных переписок</h2>
+          <p>Не нужно разбираться в JSON-файлах или устанавливать серверы — программа запускается двойным кликом и открывает знакомый интерфейс мессенджера.</p>
+        </div>
+
+        <div class="features-grid">
+          <article class="card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+              </svg>
+            </div>
+            <h3>Привычный офлайн-просмотр</h3>
+            <p>Фото в лайтбоксе, встроенный плеер видео, голосовые сообщения, кружки, стикеры, ответы с переходом, реакции, опросы и плавный виртуальный скролл на 500 000+ сообщений.</p>
+          </article>
+
+          <article class="card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="7" rx="1"/>
+                <rect x="14" y="3" width="7" height="7" rx="1"/>
+                <rect x="3" y="14" width="7" height="7" rx="1"/>
+                <path d="M14 14h3v3h-3zM18 18h3v3h-3z"/>
+              </svg>
+            </div>
+            <h3>Передача с телефона по Wi-Fi</h3>
+            <p>Отсканируйте QR-код на iPhone или Android и перекиньте <code>.zip</code>-экспорт WhatsApp напрямую на компьютер — без кабеля, облака и интернета.</p>
+          </article>
+
+          <article class="card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="7"/>
+                <path d="m20 20-3.5-3.5"/>
+              </svg>
+            </div>
+            <h3>Мгновенный поиск (<code>ё = е</code>)</h3>
+            <p>Полнотекстовый индекс SQLite FTS5 ищет по всем чатам или одному диалогу с фильтрами по автору, датам, фото, видео, голосовым, кружкам, ссылкам и файлам.</p>
+          </article>
+
+          <article class="card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="6" cy="6" r="3"/>
+                <circle cx="6" cy="18" r="3"/>
+                <circle cx="18" cy="12" r="3"/>
+                <path d="M9 6c4 0 3 6 6 6M9 18c4 0 3-6 6-6"/>
+              </svg>
+            </div>
+            <h3>Склейка WhatsApp + Telegram</h3>
+            <p>Объединяйте историю общения с одним человеком из двух мессенджеров в единую ленту с сопоставлением имён. Исходные чаты сохраняются и всегда разъединяются обратно.</p>
+          </article>
+
+          <article class="card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 0 1-9 9m9-9a9 9 0 0 0-9-9m9 9H3m9 9a9 9 0 0 1-9-9m9 9c1.7 0 3-4 3-9s-1.3-9-3-9m0 18c-1.7 0-3-4-3-9s1.3-9 3-9"/>
+              </svg>
+            </div>
+            <h3>Доимпорт без дубликатов</h3>
+            <p>Делайте свежие экспорты раз в месяц и загружайте в ту же базу — «Чат БК» автоматически пропустит старые сообщения и одинаковые медиафайлы (SHA-256).</p>
+          </article>
+
+          <article class="card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3v12m0 0-4-4m4 4 4-4"/>
+                <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+              </svg>
+            </div>
+            <h3>Портативный архив и PDF/TXT/CSV</h3>
+            <p>Выгружайте автономный HTML-архив на флешку — открывается двойным кликом по <code>index.html</code> через <code>file://</code> без программы. Также есть экспорт в PDF, TXT и CSV для Excel.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Visual Gallery -->
+    <section id="gallery" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>Как выглядит каждый раздел программы</h2>
+          <p>Реальные скриншоты интерфейса «Чат БК» — от импорта и Wi-Fi передачи до статистики и автономного архива.</p>
+        </div>
+
+        <div class="gallery-grid">
+          <figure class="shot-card">
+            <div class="shot-media">
+              <img src="screenshots/chatbk-main-dark.png" alt="Тёмная тема главного окна Чат БК со списком чатов и лентой переписки" loading="lazy">
+            </div>
+            <figcaption>
+              <span class="shot-title">Светлая и тёмная темы</span>
+              <span class="shot-desc">Переключайте оформление в один клик. Все медиа, ответы, пересланные сообщения, реакции и опросы остаются на своих местах.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card">
+            <div class="shot-media">
+              <img src="screenshots/chatbk-import.png" alt="Окно импорта в Чат БК с перетаскиванием файлов и полем пути с диска" loading="lazy">
+            </div>
+            <figcaption>
+              <span class="shot-title">Простой импорт и поддержка гигабайтных папок</span>
+              <span class="shot-desc">Перетащите <code>.zip</code>, <code>.txt</code> или <code>result.json</code> либо укажите путь на диске для потокового импорта без нагрузки на память.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card shot-wide">
+            <div class="shot-phone-pair">
+              <img src="screenshots/chatbk-phone-qr.png" alt="Окно Чат БК на компьютере с QR-кодом и таймером 15 минут для приёма файлов по Wi-Fi" loading="lazy">
+              <img class="mobile-shot" src="screenshots/chatbk-phone-mobile.png" alt="Мобильная страница загрузки экспорта WhatsApp на экране смартфона" loading="lazy">
+            </div>
+            <figcaption>
+              <span class="shot-title">Приём экспортов с iPhone и Android по Wi-Fi (QR-код)</span>
+              <span class="shot-desc">На компьютере показывается QR-код с одноразовой ссылкой и таймером на 15 минут, а на телефоне открывается удобная страница отправки с подсказкой в 3 шага и чанковой передачей крупных архивов.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card">
+            <div class="shot-media">
+              <img src="screenshots/chatbk-search.png" alt="Боковая панель поиска в Чат БК с подсветкой совпадений ё и е и фильтрами по типу вложений" loading="lazy">
+            </div>
+            <figcaption>
+              <span class="shot-title">Быстрый поиск с учётом «ё / е» и фильтров</span>
+              <span class="shot-desc">Находите нужную фразу, фото, голосовое, ссылку или документ за доли секунды по одному чату (<code>Ctrl+F</code>) или всему архиву (<code>Ctrl+K</code>).</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card">
+            <div class="shot-media">
+              <img src="screenshots/chatbk-merge.png" alt="Модальное окно объединения чатов WhatsApp и Telegram с автопредложениями и таблицей авторов" loading="lazy">
+            </div>
+            <figcaption>
+              <span class="shot-title">Объединение чатов WhatsApp + Telegram</span>
+              <span class="shot-desc">Программа автоматически находит похожие диалоги из двух мессенджеров и позволяет задать единые имена авторов в общей ленте.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card">
+            <div class="shot-media">
+              <img src="screenshots/chatbk-stats.png" alt="Окно статистики переписки с графиками по участникам, дням, часам суток и частым словам" loading="lazy">
+            </div>
+            <figcaption>
+              <span class="shot-title">Статистика переписки</span>
+              <span class="shot-desc">Наглядные графики активности по дням и часам суток, доля каждого участника и список самых частых слов в диалоге.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card">
+            <div class="shot-media">
+              <img src="screenshots/chatbk-export.png" alt="Окно экспорта в портативный HTML-архив и форматы PDF, TXT и CSV" loading="lazy">
+            </div>
+            <figcaption>
+              <span class="shot-title">Экспорт в PDF, TXT, CSV и портативный архив</span>
+              <span class="shot-desc">Книга переписки в PDF с кириллицей, чистый текст TXT, таблица CSV (UTF-8 с BOM для Excel) или автономный офлайн-архив.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card shot-wide">
+            <div class="shot-media">
+              <img src="screenshots/chatbk-portable.png" alt="Автономный портативный офлайн-архив Чат БК, открытый напрямую в браузере через file://" loading="lazy">
+            </div>
+            <figcaption>
+              <span class="shot-title">Портативный офлайн-архив открывается через <code>file://</code></span>
+              <span class="shot-desc">Запишите папку на флешку или внешний диск: достаточно дважды кликнуть по <code>index.html</code> в любом браузере — программа и интернет не нужны.</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step-by-step Export & QR Guide -->
+    <section id="export-guide" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Как выгрузить чаты и перенести их в «Чат БК»</h2>
+          <p>Весь процесс занимает пару минут и не требует специальных знаний.</p>
+        </div>
+
+        <div class="guides-stack">
+          <article class="guide-row">
+            <div>
+              <span class="guide-badge wa">WhatsApp • Android</span>
+              <h3>Экспорт чата на Android</h3>
+              <ol>
+                <li>Откройте нужный чат в WhatsApp.</li>
+                <li>Нажмите <strong>⋮</strong> справа сверху → <strong>Ещё</strong> → <strong>Экспорт чата</strong>.</li>
+                <li>Выберите <strong>«Прикрепить файлы»</strong>, чтобы сохранить фото, видео и голосовые.</li>
+                <li>Сохраните архив в «Загрузки» и отправьте на ПК через <strong>«С телефона (QR)»</strong> или по USB.</li>
+              </ol>
+            </div>
+            <figure class="guide-figure">
+              <img src="screenshots/guide-whatsapp-android.png" alt="Пошаговая схема экспорта переписки из WhatsApp на Android" loading="lazy">
+              <figcaption>Схема шагов экспорта чата в WhatsApp на Android</figcaption>
+            </figure>
+          </article>
+
+          <article class="guide-row">
+            <div>
+              <span class="guide-badge wa">WhatsApp • iPhone (iOS)</span>
+              <h3>Экспорт чата на iPhone</h3>
+              <ol>
+                <li>Откройте нужный чат и нажмите на <strong>имя контакта или группы</strong> сверху.</li>
+                <li>Пролистайте экран вниз и выберите <strong>Экспорт чата</strong>.</li>
+                <li>Нажмите <strong>«Прикрепить медиа»</strong> → <strong>«Сохранить в Файлы»</strong>.</li>
+                <li>Передайте <code>.zip</code> в «Чат БК» по Wi-Fi через <strong>«С телефона (QR)»</strong> (или через AirDrop на Mac).</li>
+              </ol>
+            </div>
+            <figure class="guide-figure">
+              <img src="screenshots/guide-whatsapp-ios.png" alt="Пошаговая схема экспорта переписки из WhatsApp на iPhone" loading="lazy">
+              <figcaption>Схема шагов экспорта чата в WhatsApp на iPhone</figcaption>
+            </figure>
+          </article>
+
+          <article class="guide-row">
+            <div>
+              <span class="guide-badge tg">Telegram Desktop • Windows / macOS / Linux</span>
+              <h3>Экспорт истории из Telegram Desktop</h3>
+              <ol>
+                <li>Откройте настольное приложение <strong>Telegram Desktop</strong> на компьютере.</li>
+                <li>Все чаты: <strong>☰ → Настройки → Продвинутые настройки → Экспорт данных из Telegram</strong>. Один чат: <strong>⋮ → Экспорт истории чата</strong>.</li>
+                <li><strong>Обязательно</strong> выберите формат <strong>Машиночитаемый JSON</strong> (<code>result.json</code>) и отметьте галочки медиа.</li>
+                <li>Перетащите папку в «Чат БК» или укажите путь к ней в поле <strong>«Импортировать с диска»</strong>.</li>
+              </ol>
+            </div>
+            <figure class="guide-figure">
+              <img src="screenshots/guide-telegram-desktop.png" alt="Пошаговая схема экспорта переписок из Telegram Desktop в формате Машиночитаемый JSON" loading="lazy">
+              <figcaption>Схема шагов экспорта в Telegram Desktop (формат JSON + вложения)</figcaption>
+            </figure>
+          </article>
+        </div>
+
+        <div class="callout">
+          <strong>Нет общего Wi-Fi для QR-передачи с телефона?</strong> Включите <strong>«Режим модема» / «Точку доступа»</strong> на смартфоне и подключите к ней компьютер — файлы передадутся напрямую между устройствами, <strong>мобильный интернет не расходуется</strong>. Подробнее обо всех способах — в <a href="https://github.com/PXSYS13/chat_backup/blob/main/docs/INSTRUCTION.md">полной инструкции пользователя</a>.
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy -->
+    <section id="privacy" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>Гарантии приватности</h2>
+          <p>Ваши личные и рабочие переписки принадлежат только вам и никогда не покидают ваше устройство.</p>
+        </div>
+
+        <div class="privacy-grid">
+          <article class="privacy-card">
+            <h3>Строго на <code>127.0.0.1</code></h3>
+            <p>Основной интерфейс программы работает только локально на вашем компьютере и недоступен извне.</p>
+          </article>
+
+          <article class="privacy-card">
+            <h3>Ноль запросов в сеть</h3>
+            <p>Нет облака, регистрации, телеметрии, аналитики и загрузки внешних шрифтов или скриптов.</p>
+          </article>
+
+          <article class="privacy-card">
+            <h3>Безопасный Wi-Fi QR</h3>
+            <p>Одноразовая ссылка <code>/phone/&lt;токен&gt;</code> работает только на загрузку, не показывает ваш архив и сама отключается через 15 минут.</p>
+          </article>
+
+          <article class="privacy-card">
+            <h3>Открытый код MIT</h3>
+            <p>Весь исходный код полностью открыт на GitHub — можно проверить каждую строчку и собрать бинарник самостоятельно.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Частые вопросы</h2>
+          <p>Короткие ответы о работе с экспортами WhatsApp, Telegram и локальным архивом.</p>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>
+              <span>Как сохранить переписку WhatsApp на компьютер вместе с фото и голосовыми?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="faq-answer">
+              В WhatsApp на Android нажмите три точки <code>⋮</code> → Ещё → Экспорт чата → Прикрепить файлы. На iPhone откройте чат, нажмите на имя контакта сверху, пролистайте вниз → Экспорт чата → Прикрепить медиа → Сохранить в Файлы. Затем в «Чат БК» нажмите «С телефона (QR)», отсканируйте QR-код камерой и выберите сохранённый <code>.zip</code> — архив передастся по локальному Wi-Fi и сразу импортируется.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Почему WhatsApp экспортирует не все сообщения и как сохранить всю историю?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="faq-answer">
+              Это ограничение самого WhatsApp: за один экспорт приложение выгружает примерно до 10 000 последних сообщений с медиафайлами или до 40 000 сообщений без медиа. Чтобы накопить полную историю за годы, периодически делайте свежий экспорт и загружайте его в «Чат БК» — программа автоматически склеит новые периоды со старыми без дубликатов.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Как сделать резервную копию и просмотр экспорта Telegram (result.json) без интернета?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="faq-answer">
+              Откройте настольное приложение Telegram Desktop → Настройки → Продвинутые настройки → Экспорт данных из Telegram (или <code>⋮</code> → Экспорт истории чата внутри одного диалога). Обязательно выберите формат «Машиночитаемый JSON», отметьте нужные типы вложений и нажмите «Экспортировать». Полученную папку с файлом <code>result.json</code> перетащите в «Чат БК» или укажите путь в поле «Импортировать с диска» для многогигабайтных архивов.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Можно ли объединить переписку с одним человеком из WhatsApp и Telegram?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="faq-answer">
+              Да. Откройте раздел «Объединить» в «Чат БК», выберите два или более чатов (или примите автоматическое предложение), при необходимости сопоставьте разные имена одного участника в таблице и нажмите «Объединить выбранные чаты». Все сообщения выстроятся в единую хронологию, а исходные чаты сохранятся — объединение в любой момент можно отменить кнопкой «Разъединить».
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Безопасно ли хранить личные переписки в «Чат БК» и передавать их по Wi-Fi через QR-код?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="faq-answer">
+              Программа работает на 100% локально, слушает только адрес <code>127.0.0.1</code> и не делает ни одного запроса в интернет. При включении режима «С телефона (QR)» открывается отдельный временный приёмник по случайной одноразовой ссылке, который принимает только новые файлы (доступ к вашему архиву с телефона закрыт) и автоматически выключается через 15 минут. Весь исходный код открыт под лицензией MIT.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Как обновить архив через месяц без дубликатов и перенести его на флешку?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="faq-answer">
+              Просто загрузите свежий экспорт из WhatsApp или Telegram в ту же базу «Чат БК»: программа пропустит уже сохранённые сообщения и одинаковые медиафайлы (проверка по SHA-256) и допишет только новое. Чтобы перенести переписки на флешку, нажмите «Экспорт» → «Создать портативный архив» — получится папка или ZIP с файлом <code>index.html</code>, который открывается двойным кликом в любом браузере через <code>file://</code> без самой программы.
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom CTA -->
+    <section class="section" style="padding-top: 12px;">
+      <div class="container">
+        <div class="cta-banner">
+          <h2>Сохраните важные переписки на свой компьютер уже сегодня</h2>
+          <p>Бесплатная программа с открытым исходным кодом для Windows, macOS (Apple Silicon и Intel) и Linux. Без регистрации и подписок.</p>
+          <div class="cta-row" style="margin-bottom: 0;">
+            <a class="btn btn-primary" href="https://github.com/PXSYS13/chat_backup/releases/latest">Скачать последнюю версию</a>
+            <a class="btn btn-secondary" href="https://github.com/PXSYS13/chat_backup/blob/main/docs/INSTRUCTION.md">Открыть инструкцию</a>
+            <a class="btn btn-secondary" href="https://dalink.to/davronsv">Поддержать проект</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div>
+        <strong>Чат БК</strong> — автор Дава (<a href="https://github.com/PXSYS13">PXSYS13</a>), также автор <a href="https://github.com/PXSYS13/yadisk_backup">Яндекс БК (<code>yadisk_backup</code>)</a> и «iCloud БК».<br>
+        Лицензия <a href="https://github.com/PXSYS13/chat_backup/blob/main/LICENSE">MIT</a> © 2026.
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/PXSYS13/chat_backup">GitHub</a>
+        <a href="https://github.com/PXSYS13/chat_backup/releases/latest">Releases</a>
+        <a href="https://github.com/PXSYS13/chat_backup/blob/main/docs/INSTRUCTION.md">Инструкция</a>
+        <a href="https://t.me/davronsv">Telegram @davronsv</a>
+        <a href="https://dalink.to/davronsv">DaLink</a>
+        <a href="https://boosty.to/davronsv">Boosty</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var btn = document.getElementById("theme-toggle");
+      if (!btn) return;
+      btn.addEventListener("click", function () {
+        var root = document.documentElement;
+        var current = root.getAttribute("data-theme");
+        if (current === "dark") {
+          root.setAttribute("data-theme", "light");
+        } else if (current === "light") {
+          root.setAttribute("data-theme", "dark");
+        } else {
+          var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+          root.setAttribute("data-theme", prefersDark ? "light" : "dark");
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
