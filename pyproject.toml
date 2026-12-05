@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chatbk"
+version = "0.1.0"
+description = "Чат БК — локальный архив, поиск и просмотр переписок WhatsApp и Telegram"
+license = { file = "LICENSE" }
+authors = [
+    { name = "Дава (PXSYS13)" },
+]
+requires-python = ">=3.11"
+dependencies = [
+    "ijson>=3.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pyinstaller>=6.0",
+]
+
+[project.scripts]
+chatbk = "chatbk.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["chatbk*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

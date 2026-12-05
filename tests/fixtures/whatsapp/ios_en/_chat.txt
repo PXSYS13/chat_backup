@@ -1,0 +1,13 @@
+[12/6/26, 2:05:33 PM] Bob: Messages and calls are end-to-end encrypted. Tap to learn more.
+[12/6/26, 2:06:10 PM] Bob: Hello from iOS EN!
+Second line here.
+[12/6/26, 2:07:45 PM] Alice: <attached: 00000001-PHOTO.jpg>
+Sunset photo!
+[12/6/26, 2:08:00 PM] Bob: image omitted
+[12/6/26, 2:08:15 PM] Bob: GIF omitted
+[12/6/26, 2:08:30 PM] Bob: document omitted
+[12/6/26, 2:08:45 PM] Bob: sticker omitted
+[12/6/26, 2:09:00 PM] Bob: Contact card omitted
+[12/6/26, 2:10:00 PM] Alice: You deleted this message
+[12/6/26, 2:11:00 PM] Bob: Missed voice call
+[12/13/26, 9:00:05 AM] Alice: See you next week! <This message was edited>
