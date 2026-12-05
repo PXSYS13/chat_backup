@@ -1,0 +1,134 @@
+{
+ "about": "Here is the data you requested. Remember: Telegram is ad free, it doesn't use your data for ad targeting and doesn't sell it to others.",
+ "personal_information": {
+  "user_id": 100001,
+  "first_name": "Дава",
+  "last_name": "",
+  "phone_number": "+79990000000",
+  "username": "@dava"
+ },
+ "contacts": {
+  "about": "If you allow access, your contacts are continuously synced with Telegram.",
+  "list": [
+   {"first_name": "Елена", "last_name": "Козлова", "phone_number": "+79991112233"},
+   {"first_name": "Иван", "last_name": "С \"кавычками\" и \\ слешем", "phone_number": "+79994445566"}
+  ]
+ },
+ "chats": {
+  "about": "This page lists all chats from this export.",
+  "list": [
+   {
+    "name": null,
+    "type": "saved_messages",
+    "id": 100001,
+    "messages": [
+     {
+      "id": 101,
+      "type": "message",
+      "date": "2024-06-10T09:00:00",
+      "date_unixtime": "1718002800",
+      "from": "Дава",
+      "from_id": "user100001",
+      "saved_from": "Новости",
+      "text": "Не забыть про бэкап чатов"
+     }
+    ]
+   },
+   {
+    "name": "Елена Козлова",
+    "type": "personal_chat",
+    "id": 100002,
+    "messages": [
+     {
+      "id": 201,
+      "type": "message",
+      "date": "2024-06-11T18:30:00",
+      "date_unixtime": "1718123400",
+      "from": "Елена Козлова",
+      "from_id": "user100002",
+      "photo": "chats/chat_02/photos/pic.jpg",
+      "width": 640,
+      "height": 480,
+      "text": "Привет! Держи фото"
+     },
+     {
+      "id": 202,
+      "type": "message",
+      "date": "2024-06-11T18:31:00",
+      "date_unixtime": "1718123460",
+      "from": "Дава",
+      "from_id": "user100001",
+      "reply_to_message_id": 201,
+      "text": "Спасибо!"
+     }
+    ]
+   },
+   {
+    "name": "Рабочий чат «Проект»",
+    "type": "private_supergroup",
+    "id": 100003,
+    "messages": [
+     {
+      "id": 301,
+      "type": "service",
+      "date": "2024-06-01T10:00:00",
+      "date_unixtime": "1717228800",
+      "actor": "Дава",
+      "actor_id": "user100001",
+      "action": "create_group",
+      "title": "Рабочий чат «Проект»",
+      "members": ["Дава", "Елена Козлова"],
+      "text": ""
+     },
+     {
+      "id": 302,
+      "type": "service",
+      "date": "2024-06-01T10:05:00",
+      "date_unixtime": "1717229100",
+      "actor": "Дава",
+      "actor_id": "user100001",
+      "action": "migrate_from_group",
+      "title": "Рабочий чат «Проект»",
+      "text": ""
+     },
+     {
+      "id": 303,
+      "type": "message",
+      "date": "2024-06-01T10:10:00",
+      "date_unixtime": "1717229400",
+      "from": "Елена Козлова",
+      "from_id": "user100002",
+      "text": ["Задача ", {"type": "bold", "text": "готова"}, "!"]
+     }
+    ]
+   },
+   {
+    "name": "Пустой чат",
+    "type": "personal_chat",
+    "id": 100004,
+    "messages": []
+   }
+  ]
+ },
+ "left_chats": {
+  "about": "This page lists all chats you have left.",
+  "list": [
+   {
+    "name": "Архивная группа",
+    "type": "private_group",
+    "id": 100005,
+    "messages": [
+     {
+      "id": 401,
+      "type": "message",
+      "date": "2023-12-31T23:59:59",
+      "date_unixtime": "1704056399",
+      "from": "Старый знакомый",
+      "from_id": "user555555",
+      "text": "С Новым годом!"
+     }
+    ]
+   }
+  ]
+ }
+}

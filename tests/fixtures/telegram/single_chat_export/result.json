@@ -1,0 +1,360 @@
+{
+ "name": "Алексей Смирнов",
+ "type": "personal_chat",
+ "id": 987654321,
+ "messages": [
+  {
+   "id": 1,
+   "type": "message",
+   "date": "2024-05-01T15:34:56",
+   "date_unixtime": "1714566896",
+   "from": "Алексей Смирнов",
+   "from_id": "user987654321",
+   "text": "Привет! Загляни на https://example.org и напиши @ivan_dev",
+   "text_entities": [
+    {
+     "type": "plain",
+     "text": "Привет! Загляни на "
+    },
+    {
+     "type": "link",
+     "text": "https://example.org"
+    },
+    {
+     "type": "plain",
+     "text": " и напиши "
+    },
+    {
+     "type": "mention",
+     "text": "@ivan_dev"
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "type": "message",
+   "date": "2024-05-01T15:36:00",
+   "date_unixtime": "1714566960",
+   "from": "Дава",
+   "from_id": "user111222333",
+   "text": [
+    "Смотри: ",
+    {"type": "bold", "text": "жирный"},
+    ", ",
+    {"type": "italic", "text": "курсив"},
+    ", ",
+    {"type": "underline", "text": "подчёркнутый"},
+    ", ",
+    {"type": "strikethrough", "text": "зачёркнутый"},
+    ", ",
+    {"type": "code", "text": "x = 1"},
+    "\n",
+    {"type": "pre", "text": "def hi():\n    return 42", "language": "python"},
+    "\n",
+    {"type": "spoiler", "text": "секрет"},
+    " ",
+    {"type": "text_link", "text": "Документация", "href": "https://docs.example.com/ru"},
+    " ",
+    {"type": "mention_name", "text": "Алексей", "user_id": 987654321},
+    " ",
+    {"type": "hashtag", "text": "#релиз"},
+    " ",
+    {"type": "cashtag", "text": "$USD"},
+    " ",
+    {"type": "bot_command", "text": "/start"},
+    " ",
+    {"type": "email", "text": "test@example.com"},
+    " ",
+    {"type": "phone", "text": "+79991234567"},
+    "\n",
+    {"type": "blockquote", "text": "Важная цитата", "collapsed": true},
+    " ",
+    {"type": "custom_emoji", "text": "🔥", "document_id": "5368324170671202286"}
+   ]
+  },
+  {
+   "id": 3,
+   "type": "message",
+   "date": "2024-05-01T15:40:10",
+   "date_unixtime": "1714567210",
+   "edited": "2024-05-01T15:45:10",
+   "edited_unixtime": "1714567510",
+   "from": "Алексей Смирнов",
+   "from_id": "user987654321",
+   "photo": "photos/фото отпуск.jpg",
+   "width": 1280,
+   "height": 960,
+   "text": "Вот фото с поездки!",
+   "reactions": [
+    {
+     "type": "emoji",
+     "count": 2,
+     "emoji": "❤️",
+     "recent": [
+      {"from": "Дава", "from_id": "user111222333", "date": "2024-05-01T15:41:00"},
+      {"from": "Алексей Смирнов", "from_id": "user987654321", "date": "2024-05-01T15:42:00"}
+     ]
+    },
+    {
+     "type": "emoji",
+     "count": 1,
+     "emoji": "🔥",
+     "recent": [
+      {"from": "Дава", "from_id": "user111222333", "date": "2024-05-01T15:43:00"}
+     ]
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "type": "message",
+   "date": "2024-05-01T15:42:00",
+   "date_unixtime": "1714567320",
+   "from": "Дава",
+   "from_id": "user111222333",
+   "reply_to_message_id": 3,
+   "file": "voice_messages/audio_1.ogg",
+   "media_type": "voice_message",
+   "mime_type": "audio/ogg",
+   "duration_seconds": 12,
+   "text": ""
+  },
+  {
+   "id": 5,
+   "type": "message",
+   "date": "2024-05-01T15:43:00",
+   "date_unixtime": "1714567380",
+   "from": "Алексей Смирнов",
+   "from_id": "user987654321",
+   "file": "round_video_messages/circle_1.mp4",
+   "thumbnail": "round_video_messages/circle_1.mp4_thumb.jpg",
+   "media_type": "video_message",
+   "mime_type": "video/mp4",
+   "duration_seconds": 8,
+   "width": 384,
+   "height": 384,
+   "text": ""
+  },
+  {
+   "id": 6,
+   "type": "message",
+   "date": "2024-05-01T15:44:00",
+   "date_unixtime": "1714567440",
+   "from": "Дава",
+   "from_id": "user111222333",
+   "forwarded_from": "Новости Технологий",
+   "forwarded_from_id": "channel555000",
+   "file": "video_files/clip_1.mp4",
+   "thumbnail": "video_files/clip_1.mp4_thumb.jpg",
+   "media_type": "video_file",
+   "mime_type": "video/mp4",
+   "duration_seconds": 45,
+   "width": 1280,
+   "height": 720,
+   "text": "Посмотри ролик"
+  },
+  {
+   "id": 7,
+   "type": "message",
+   "date": "2024-05-01T15:45:00",
+   "date_unixtime": "1714567500",
+   "from": "Дава",
+   "from_id": "user111222333",
+   "file": "video_files/anim.mp4",
+   "media_type": "animation",
+   "mime_type": "video/mp4",
+   "duration_seconds": 3,
+   "width": 320,
+   "height": 240,
+   "text": ""
+  },
+  {
+   "id": 8,
+   "type": "message",
+   "date": "2024-05-01T15:46:00",
+   "date_unixtime": "1714567560",
+   "from": "Алексей Смирнов",
+   "from_id": "user987654321",
+   "file": "files/track.mp3",
+   "media_type": "audio_file",
+   "mime_type": "audio/mpeg",
+   "performer": "Кино",
+   "title": "Группа крови",
+   "duration_seconds": 280,
+   "text": ""
+  },
+  {
+   "id": 9,
+   "type": "message",
+   "date": "2024-05-01T15:47:00",
+   "date_unixtime": "1714567620",
+   "from": "Алексей Смирнов",
+   "from_id": "user987654321",
+   "file": "files/отчёт 2026.pdf",
+   "file_name": "Отчёт 2026.pdf",
+   "mime_type": "application/pdf",
+   "text": "Документ по итогам квартала"
+  },
+  {
+   "id": 10,
+   "type": "message",
+   "date": "2024-05-01T15:48:00",
+   "date_unixtime": "1714567680",
+   "from": "Дава",
+   "from_id": "user111222333",
+   "file": "stickers/sticker_1.webp",
+   "media_type": "sticker",
+   "sticker_emoji": "😂",
+   "width": 512,
+   "height": 512,
+   "text": ""
+  },
+  {
+   "id": 11,
+   "type": "message",
+   "date": "2024-05-01T15:49:00",
+   "date_unixtime": "1714567740",
+   "from": "Алексей Смирнов",
+   "from_id": "user987654321",
+   "text": "",
+   "poll": {
+    "question": "Куда едем на выходные?",
+    "closed": false,
+    "total_voters": 5,
+    "answers": [
+     {"text": "Горы", "voters": 3, "chosen": true},
+     {"text": "Озеро", "voters": 2, "chosen": false}
+    ]
+   }
+  },
+  {
+   "id": 12,
+   "type": "message",
+   "date": "2024-05-01T15:50:00",
+   "date_unixtime": "1714567800",
+   "from": "Алексей Смирнов",
+   "from_id": "user987654321",
+   "text": "",
+   "location_information": {
+    "latitude": 55.7558,
+    "longitude": 37.6173
+   },
+   "place_name": "Красная площадь",
+   "address": "Москва, Россия"
+  },
+  {
+   "id": 13,
+   "type": "message",
+   "date": "2024-05-01T15:51:00",
+   "date_unixtime": "1714567860",
+   "from": "Дава",
+   "from_id": "user111222333",
+   "text": "",
+   "contact_information": {
+    "first_name": "Мария",
+    "last_name": "Иванова",
+    "phone_number": "+79990001122"
+   },
+   "contact_vcard": "contacts/мария.vcf"
+  },
+  {
+   "id": 14,
+   "type": "service",
+   "date": "2024-05-01T15:52:00",
+   "date_unixtime": "1714567920",
+   "actor": "Алексей Смирнов",
+   "actor_id": "user987654321",
+   "action": "phone_call",
+   "discard_reason": "missed",
+   "text": ""
+  },
+  {
+   "id": 15,
+   "type": "service",
+   "date": "2024-05-01T15:53:00",
+   "date_unixtime": "1714567980",
+   "actor": "Дава",
+   "actor_id": "user111222333",
+   "action": "phone_call",
+   "duration_seconds": 125,
+   "discard_reason": "hangup",
+   "text": ""
+  },
+  {
+   "id": 16,
+   "type": "service",
+   "date": "2024-05-01T15:54:00",
+   "date_unixtime": "1714568040",
+   "actor": "Дава",
+   "actor_id": "user111222333",
+   "action": "pin_message",
+   "message_id": 2,
+   "text": ""
+  },
+  {
+   "id": 17,
+   "type": "service",
+   "date": "2024-05-01T15:55:00",
+   "date_unixtime": "1714568100",
+   "actor": "Дава",
+   "actor_id": "user111222333",
+   "action": "invite_members",
+   "members": ["Мария Иванова", "Пётр Сидоров"],
+   "text": ""
+  },
+  {
+   "id": 18,
+   "type": "service",
+   "date": "2024-05-01T15:56:00",
+   "date_unixtime": "1714568160",
+   "actor": "Пётр Сидоров",
+   "actor_id": "user444555666",
+   "action": "remove_members",
+   "members": ["Пётр Сидоров"],
+   "text": ""
+  },
+  {
+   "id": 19,
+   "type": "service",
+   "date": "2024-05-01T15:57:00",
+   "date_unixtime": "1714568220",
+   "actor": "Дава",
+   "actor_id": "user111222333",
+   "action": "edit_group_title",
+   "title": "Команда мечты",
+   "text": ""
+  },
+  {
+   "id": 20,
+   "type": "message",
+   "date": "2024-05-01T15:58:00",
+   "date_unixtime": "1714568280",
+   "from": "Алексей Смирнов",
+   "from_id": "user987654321",
+   "photo": "(File not included. Change data exporting settings to download.)",
+   "text": "Старое фото без загрузки"
+  },
+  {
+   "id": 21,
+   "type": "message",
+   "date": "2024-05-01T15:59:00",
+   "date_unixtime": "1714568340",
+   "from": "Алексей Смирнов",
+   "from_id": "user987654321",
+   "file": "(File exceeds maximum size. Change data exporting settings to download.)",
+   "file_name": "big_archive.zip",
+   "media_type": "video_file",
+   "text": "Слишком большой файл"
+  },
+  {
+   "id": 22,
+   "type": "message",
+   "date": "2024-05-01T16:00:00",
+   "date_unixtime": "1714568400",
+   "from": "Дава",
+   "from_id": "user111222333",
+   "photo": "photos/missing_on_disk.jpg",
+   "text": "Файл случайно удалили из папки"
+  }
+ ]
+}
