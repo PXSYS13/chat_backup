@@ -39,6 +39,19 @@ LINUX_README_TXT = (
 )
 
 
+def _ensure_utf8_stdio() -> None:
+    """Reconfigure stdout/stderr to UTF-8 so Cyrillic output never crashes on cp1252 consoles."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def _expected_binary() -> Path:
     if sys.platform == "darwin":
         return ROOT / "dist" / "ChatBK.app" / "Contents" / "MacOS" / "ChatBK"
@@ -70,6 +83,7 @@ def run_build(*, clean: bool) -> Path:
 
 
 def run_smoke_test(binary: Path) -> None:
+    _ensure_utf8_stdio()
     print(f"[smoke] Checking --help on {binary}", flush=True)
     help_res = subprocess.run(
         [str(binary), "--help"],
@@ -273,6 +287,7 @@ def package_linux_tarball(arch_label: str | None = None) -> Path | None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Build and smoke-test Чат БК binary via PyInstaller.")
     parser.add_argument("--clean", action="store_true", help="Clean build/ and dist/ before building.")
     parser.add_argument("--smoke-test", action="store_true", help="Run CLI + HTTP smoke test on built binary.")
