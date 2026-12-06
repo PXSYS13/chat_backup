@@ -26,12 +26,14 @@ export function ExportScreen({
   initialTargetId,
   customPlatforms,
   diskBytes,
+  onExported,
   onNotify,
 }: {
   chats: ChatSummary[]
   initialTargetId?: string | null
   customPlatforms?: PlatformMeta[]
   diskBytes?: number | null
+  onExported?: () => void
   onNotify: (text: string, kind?: 'info' | 'success' | 'error') => void
 }) {
   const [scope, setScope] = useState<'all' | 'current'>(initialTargetId ? 'current' : 'all')
@@ -139,6 +141,7 @@ export function ExportScreen({
         a.remove()
       }
       onNotify('Портативный архив готов', 'success')
+      onExported?.()
     } catch (err) {
       const msg = (err as Error).message || 'Не удалось создать портативный архив'
       setPortableError(msg)
@@ -191,6 +194,7 @@ export function ExportScreen({
       a.remove()
       window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10000)
       setSingleMessage({ ok: true, text: `Файл ${fmt.toUpperCase()} для «${selectedChat.title}» готов.` })
+      onExported?.()
     } catch (err) {
       setSingleMessage({ ok: false, text: (err as Error).message || 'Ошибка скачивания' })
     } finally {

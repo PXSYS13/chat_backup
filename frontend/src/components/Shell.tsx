@@ -14,6 +14,7 @@ import {
   Home,
   Images,
   Bookmark,
+  Heart,
 } from 'lucide-react'
 import type { Section, Theme } from '../types'
 import { formatBytes, formatChatsCount, formatCountdownMMSS, formatMessagesCount, shortenPath } from '../utils'
@@ -42,6 +43,7 @@ type Props = {
   syncStatus?: SidebarSyncStatus | null
   onNavigate: (s: Section) => void
   onToggleTheme: () => void
+  onOpenSupport?: () => void
   children: React.ReactNode
 }
 
@@ -54,6 +56,7 @@ export function Shell({
   syncStatus,
   onNavigate,
   onToggleTheme,
+  onOpenSupport,
   children,
 }: Props) {
   const shortDir = shortenPath(meta.dataDir)
@@ -158,13 +161,29 @@ export function Shell({
             ))}
           </nav>
 
-          <div className="mt-auto hidden border-t border-binding-rule px-5 py-4 text-[12px] leading-relaxed text-binding-ink-2 md:block">
-            <div className="text-binding-ink">
-              {formatChatsCount(meta.chatsCount)} · {formatMessagesCount(meta.messagesCount)}
-            </div>
-            <div className="mt-0.5 truncate" title={meta.dataDir || undefined}>
-              {shortDir || 'Локальный архив'}
-              {diskLabel}
+          <div className="mt-auto">
+            {onOpenSupport && (
+              <div className="px-3 pb-2 md:pt-3 md:pb-3">
+                <button
+                  type="button"
+                  data-testid="nav-support"
+                  onClick={onOpenSupport}
+                  className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-left text-[13.5px] whitespace-nowrap text-binding-ink-2 transition-colors duration-150 hover:bg-binding-hover hover:text-binding-ink"
+                >
+                  <Heart size={16} strokeWidth={1.7} className="shrink-0 text-accent" />
+                  <span>Поддержать проект</span>
+                </button>
+              </div>
+            )}
+
+            <div className="hidden border-t border-binding-rule px-5 py-4 text-[12px] leading-relaxed text-binding-ink-2 md:block">
+              <div className="text-binding-ink">
+                {formatChatsCount(meta.chatsCount)} · {formatMessagesCount(meta.messagesCount)}
+              </div>
+              <div className="mt-0.5 truncate" title={meta.dataDir || undefined}>
+                {shortDir || 'Локальный архив'}
+                {diskLabel}
+              </div>
             </div>
           </div>
         </aside>

@@ -16,6 +16,19 @@ import type {
 import { collectDroppedEntries, formatMessagesCount } from './utils'
 import { Shell, type SidebarSyncStatus } from './components/Shell'
 import { Lightbox, type LightboxEntry } from './components/Lightbox'
+import { SupportModal } from './components/SupportModal'
+import {
+  canShowSupportPrompt,
+  disableSupportPromptForever,
+  readSupportPromptState,
+  recordSupportVisit,
+  SNOOZE_LATER_DAYS,
+  SNOOZE_SUPPORTED_DAYS,
+  snoozeSupportPrompt,
+  SupportPrompt,
+  type SupportPromptReason,
+  writeSupportPromptState,
+} from './components/SupportPrompt'
 import { HomeScreen } from './screens/HomeScreen'
 import { ArchiveScreen } from './screens/ArchiveScreen'
 import { MediaScreen } from './screens/MediaScreen'
@@ -27,6 +40,8 @@ import { PhoneScreen } from './screens/PhoneScreen'
 import { ConnectionsScreen } from './screens/ConnectionsScreen'
 import { MergeScreen } from './screens/MergeScreen'
 import { ExportScreen } from './screens/ExportScreen'
+
+let visitRecordedInPage = false
 
 function readInitialTheme(): Theme {
   try {
@@ -76,6 +91,61 @@ export default function App() {
 
   // Toast notifications
   const [toasts, setToasts] = useState<ToastItem[]>([])
+
+  // Support modal & non-intrusive local in-app support prompt
+  const [supportModalOpen, setSupportModalOpen] = useState(false)
+  const [supportPrompt, setSupportPrompt] = useState<{
+    visible: boolean
+    reason: SupportPromptReason
+  }>({ visible: false, reason: 'visits' })
+  const visitCountRef = useRef<number>(0)
+  const shownSupportInTabRef = useRef<boolean>(false)
+  const supportModalOpenRef = useRef<boolean>(false)
+  const supportPromptTimerRef = useRef<number | null>(null)
+
+  supportModalOpenRef.current = supportModalOpen
+
+  const cancelSupportPromptTimer = useCallback(() => {
+    if (supportPromptTimerRef.current != null) {
+      window.clearTimeout(supportPromptTimerRef.current)
+      supportPromptTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleSupportPrompt = useCallback(
+    (reason: SupportPromptReason) => {
+      if (shownSupportInTabRef.current || supportModalOpenRef.current) return
+      if (!canShowSupportPrompt()) return
+      cancelSupportPromptTimer()
+      supportPromptTimerRef.current = window.setTimeout(() => {
+        supportPromptTimerRef.current = null
+        if (shownSupportInTabRef.current || supportModalOpenRef.current) return
+        if (!canShowSupportPrompt()) return
+        shownSupportInTabRef.current = true
+        writeSupportPromptState({ lastShownAt: Date.now() })
+        setSupportPrompt({ visible: true, reason })
+      }, 1200)
+    },
+    [cancelSupportPromptTimer],
+  )
+
+  useEffect(() => {
+    if (!visitRecordedInPage) {
+      visitRecordedInPage = true
+      const next = recordSupportVisit()
+      visitCountRef.current = next.sessions ?? 1
+    } else if (visitCountRef.current === 0) {
+      visitCountRef.current = readSupportPromptState().sessions ?? 1
+    }
+    return () => cancelSupportPromptTimer()
+  }, [cancelSupportPromptTimer])
+
+  useEffect(() => {
+    if (initialLoading || chats.length === 0) return
+    if (visitCountRef.current >= 3) {
+      scheduleSupportPrompt('visits')
+    }
+  }, [initialLoading, chats.length, scheduleSupportPrompt])
 
   const notify = useCallback(
     (text: string, kind: 'info' | 'success' | 'error' = 'info', action?: { label: string; onClick: () => void }) => {
@@ -381,6 +451,11 @@ export default function App() {
         setSection(s)
       }}
       onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+      onOpenSupport={() => {
+        cancelSupportPromptTimer()
+        setSupportPrompt((p) => (p.visible ? { ...p, visible: false } : p))
+        setSupportModalOpen(true)
+      }}
     >
       {section === 'home' && (
         <HomeScreen
@@ -486,6 +561,7 @@ export default function App() {
           onImportComplete={async (firstTarget) => {
             await refreshAll(firstTarget)
             notify('Импорт завершён', 'success')
+            scheduleSupportPrompt('import')
           }}
           onNavigate={setSection}
           onOpenChat={openChat}
@@ -535,6 +611,7 @@ export default function App() {
           initialTargetId={exportTargetId}
           customPlatforms={customPlatforms}
           diskBytes={home?.summary?.disk_bytes ?? null}
+          onExported={() => scheduleSupportPrompt('export')}
           onNotify={notify}
         />
       )}
@@ -567,6 +644,40 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Модальное окно «Поддержать проект» (DaLink, 100% локально) */}
+      <SupportModal
+        open={supportModalOpen}
+        onClose={() => setSupportModalOpen(false)}
+        onStateChange={(next) => {
+          if (next.never || !canShowSupportPrompt(next)) {
+            cancelSupportPromptTimer()
+            setSupportPrompt((p) => (p.visible ? { ...p, visible: false } : p))
+          }
+        }}
+      />
+
+      {/* Мягкое локальное напоминание о поддержке (правый нижний угол) */}
+      <SupportPrompt
+        visible={supportPrompt.visible && !supportModalOpen}
+        reason={supportPrompt.reason}
+        onSupported={() => {
+          snoozeSupportPrompt(SNOOZE_SUPPORTED_DAYS)
+          setSupportPrompt((p) => ({ ...p, visible: false }))
+        }}
+        onLater={() => {
+          snoozeSupportPrompt(SNOOZE_LATER_DAYS)
+          setSupportPrompt((p) => ({ ...p, visible: false }))
+        }}
+        onNever={() => {
+          disableSupportPromptForever(true)
+          setSupportPrompt((p) => ({ ...p, visible: false }))
+        }}
+        onOpenModal={() => {
+          setSupportPrompt((p) => ({ ...p, visible: false }))
+          setSupportModalOpen(true)
+        }}
+      />
 
       {/* Уведомления (toast) */}
       {toasts.length > 0 && (
