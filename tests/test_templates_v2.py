@@ -17,7 +17,7 @@ from chatbk.core.dedup import DedupHasher
 from chatbk.core.media import MediaStore
 from chatbk.core.merge import merge_chats
 from chatbk.core.models import ChatInfo, Message, MessageType
-from chatbk.export.portable import export_portable_archive
+from chatbk.export.portable import _resolve_inferred_me_author, export_portable_archive
 from chatbk.web import phone_transfer as pt
 
 _FORBIDDEN_EXTERNAL_RE = re.compile(
@@ -470,14 +470,14 @@ def test_portable_single_chat_sidebar_autohide_and_zero_external_urls(tmp_path: 
             assert "ВКонтакте" in sub_text
             assert "Telegram" not in sub_text
 
-            # Outgoing is_from_me message is rendered with .msg-wrap.mine and --mine bg (#efede8)
+            # Outgoing is_from_me message is rendered with .msg-wrap.mine and warm blush --mine bg (#f2e8ea)
             mine_wraps = page.locator(".msg-wrap.mine")
             assert mine_wraps.count() == 1
             assert "исходящее сообщение" in mine_wraps.first.inner_text()
             mine_bg = mine_wraps.first.locator(".bubble").evaluate(
                 "el => getComputedStyle(el).backgroundColor"
             )
-            assert mine_bg == "rgb(239, 237, 232)"
+            assert mine_bg == "rgb(242, 232, 234)"
         finally:
             browser.close()
 
@@ -576,5 +576,111 @@ def test_portable_multiplatform_badges_filter_mine_and_local_time(tmp_path: Path
             assert external_requests == []
             assert console_errors == []
             assert page_errors == []
+        finally:
+            browser.close()
+
+
+def test_portable_1on1_title_identity_detection_and_wide_messenger_layout(tmp_path: Path) -> None:
+    """1-on-1 chat titled 'Дили' with authors 'Дили' & 'Big boss' auto-aligns 'Big boss' right (--mine)."""
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    # Unit checks on title normalization & 1-on-1 peer matching
+    assert _resolve_inferred_me_author("Дили", ["Дили", "Big boss"]) == "Big boss"
+    assert _resolve_inferred_me_author("Чат WhatsApp с Дили", ["Дили", "Big boss"]) == "Big boss"
+    assert _resolve_inferred_me_author("WhatsApp Chat with Дили (WhatsApp)", ["Дили", "Big boss"]) == "Big boss"
+    assert _resolve_inferred_me_author("Семья", ["Дили", "Big boss", "Анна"]) is None
+
+    db = ArchiveDB(tmp_path / "dili.db")
+    media_store = MediaStore(tmp_path / "dili_media")
+    hasher = DedupHasher()
+    base_dt = datetime(2026, 6, 14, 18, 0, 0, tzinfo=timezone.utc)
+    try:
+        cid = db.upsert_chat(ChatInfo(source="whatsapp", external_id="wa:dili", title="Дили"))
+        msgs = [
+            Message(
+                source="whatsapp",
+                chat_id="wa:dili",
+                msg_id="d1",
+                timestamp_utc=base_dt,
+                author="Дили",
+                text="Привет! Ты где?",
+                type=MessageType.TEXT,
+            ),
+            Message(
+                source="whatsapp",
+                chat_id="wa:dili",
+                msg_id="d2",
+                timestamp_utc=base_dt + timedelta(minutes=2),
+                author="Big boss",
+                text="Уже еду, буду через 10 минут",
+                type=MessageType.TEXT,
+            ),
+            Message(
+                source="whatsapp",
+                chat_id="wa:dili",
+                msg_id="d3",
+                timestamp_utc=base_dt + timedelta(minutes=3),
+                author="Дили",
+                text="Отлично, жду",
+                type=MessageType.TEXT,
+            ),
+        ]
+        db.insert_messages_batch(cid, [(m, hasher.hash_message(m)) for m in msgs])
+
+        out_dir = tmp_path / "dili_portable"
+        export_portable_archive(db, media_store, out_dir, target_ids=[f"c:{cid}"], as_zip=False)
+    finally:
+        db.close()
+
+    file_url = (out_dir / "index.html").resolve().as_uri()
+    with playwright_sync.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(headless=True)
+        except Exception as exc:
+            pytest.skip(f"Playwright Chromium unavailable: {exc}")
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.goto(file_url, wait_until="load")
+            page.wait_for_selector(".bubble", timeout=5000)
+
+            # Wide timeline container (max-width: 1120px) on 1440px viewport
+            inner_width = page.locator(".timeline-inner").evaluate("el => el.getBoundingClientRect().width")
+            assert inner_width >= 1000
+
+            # Auto-detected left/right split: "Big boss" -> .mine (RIGHT), "Дили" -> incoming (LEFT)
+            mine_wraps = page.locator("#timeline .msg-wrap.mine")
+            peer_wraps = page.locator("#timeline .msg-wrap:not(.mine):not(.system-wrap)")
+            assert mine_wraps.count() == 1
+            assert peer_wraps.count() == 2
+            assert "Big boss" in mine_wraps.first.inner_text()
+            assert "Дили" in peer_wraps.first.inner_text()
+
+            mine_box = mine_wraps.first.locator(".bubble").bounding_box()
+            peer_box = peer_wraps.first.locator(".bubble").bounding_box()
+            assert mine_box is not None and peer_box is not None
+            assert mine_box["x"] > peer_box["x"] + 200
+
+            # Light mode --mine (#f2e8ea) vs --sheet (#ffffff)
+            light_mine_bg = mine_wraps.first.locator(".bubble").evaluate("el => getComputedStyle(el).backgroundColor")
+            light_peer_bg = peer_wraps.first.locator(".bubble").evaluate("el => getComputedStyle(el).backgroundColor")
+            assert light_mine_bg == "rgb(242, 232, 234)"
+            assert light_peer_bg == "rgb(255, 255, 255)"
+
+            # Dark mode --mine (#2f2026) & border (#49303a) distinctly separated from --sheet (#1d1d20)
+            page.locator("#btnTheme").click()
+            dark_mine_bg = mine_wraps.first.locator(".bubble").evaluate("el => getComputedStyle(el).backgroundColor")
+            dark_mine_border = mine_wraps.first.locator(".bubble").evaluate("el => getComputedStyle(el).borderTopColor")
+            dark_peer_bg = peer_wraps.first.locator(".bubble").evaluate("el => getComputedStyle(el).backgroundColor")
+            assert dark_mine_bg == "rgb(47, 32, 38)"
+            assert dark_mine_border == "rgb(73, 48, 58)"
+            assert dark_peer_bg == "rgb(29, 29, 32)"
+
+            # Manual override dropdown still works on top of auto-detection
+            page.locator("#meAuthorSelect").select_option("Дили")
+            assert page.locator("#timeline .msg-wrap.mine").count() == 2
+            assert "Дили" in page.locator("#timeline .msg-wrap.mine").first.inner_text()
+
+            page.locator("#meAuthorSelect").select_option("__none__")
+            assert page.locator("#timeline .msg-wrap.mine").count() == 0
         finally:
             browser.close()

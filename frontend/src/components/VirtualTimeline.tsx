@@ -1,8 +1,14 @@
 import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { ArrowDown } from 'lucide-react'
 import { api } from '../api'
-import type { ArchiveMessage } from '../types'
-import { dateKey, formatDateSeparator } from '../utils'
+import type { ArchiveMessage, PlatformMeta } from '../types'
+import {
+  dateKey,
+  formatDateSeparator,
+  hasExplicitFromMeMeta,
+  isMessageFromMe,
+  normalizeRu,
+} from '../utils'
 import { MessageView } from './MessageView'
 import type { LightboxEntry } from './Lightbox'
 
@@ -19,15 +25,45 @@ export interface VirtualTimelineHandle {
   setMessageFavorite: (msgId: number, isFavorite: boolean) => void
 }
 
+const STREAK_GAP_SEC = 300
+
+function isBubbleMessage(msg: ArchiveMessage | undefined): msg is ArchiveMessage {
+  if (!msg) return false
+  const t = msg.type || 'text'
+  return t !== 'system' && t !== 'call' && t !== 'deleted'
+}
+
+function isSameStreak(
+  earlier: ArchiveMessage | undefined,
+  later: ArchiveMessage | undefined,
+  resolvedMeAuthor?: string | null,
+): boolean {
+  if (!isBubbleMessage(earlier) || !isBubbleMessage(later)) return false
+  if (dateKey(earlier.timestamp_utc) !== dateKey(later.timestamp_utc)) return false
+  if (Math.abs(later.timestamp_utc - earlier.timestamp_utc) > STREAK_GAP_SEC) return false
+  if (isMessageFromMe(earlier, resolvedMeAuthor) !== isMessageFromMe(later, resolvedMeAuthor)) return false
+  const a1 = normalizeRu(earlier.author)
+  const a2 = normalizeRu(later.author)
+  return Boolean(a1 && a1 === a2)
+}
+
+export interface TimelineDiscoveredContext {
+  authors: string[]
+  metaMeAuthor: string | null
+}
+
 interface Props {
   targetId: string
   expectedCount: number
   isMerged: boolean
   chatTitle: string
+  resolvedMeAuthor?: string | null
+  customPlatforms?: PlatformMeta[]
   initialJumpMsgId?: number | null
   initialJumpSeq?: number
   highlightTerms?: string[]
   currentFindMsgId?: number | null
+  onTimelineContextDiscovered?: (ctx: TimelineDiscoveredContext) => void
   onToggleFavorite: (msgId: number, currentFav: boolean) => void
   onOpenLightbox: (entry: LightboxEntry) => void
 }
@@ -38,10 +74,13 @@ export const VirtualTimeline = React.forwardRef<VirtualTimelineHandle, Props>(fu
     expectedCount,
     isMerged,
     chatTitle,
+    resolvedMeAuthor,
+    customPlatforms,
     initialJumpMsgId,
     initialJumpSeq,
     highlightTerms,
     currentFindMsgId,
+    onTimelineContextDiscovered,
     onToggleFavorite,
     onOpenLightbox,
   },
@@ -70,6 +109,40 @@ export const VirtualTimeline = React.forwardRef<VirtualTimelineHandle, Props>(fu
   const [floatingVisible, setFloatingVisible] = useState(false)
   const [jumpHighlightId, setJumpHighlightId] = useState<number | null>(null)
   const floatingTimerRef = useRef<number | null>(null)
+  const discoveredSigRef = useRef<string>('')
+  const discoveredAuthorsRef = useRef<Map<string, string>>(new Map())
+  const discoveredMetaMeRef = useRef<string | null>(null)
+
+  const recordDiscoveredMessages = useCallback(
+    (msgs: ArchiveMessage[]) => {
+      if (!onTimelineContextDiscovered || msgs.length === 0) return
+      let changed = false
+      for (const m of msgs) {
+        if (!isBubbleMessage(m)) continue
+        const label = String(m.author || '').trim()
+        if (label) {
+          const k = normalizeRu(label)
+          if (!discoveredAuthorsRef.current.has(k)) {
+            discoveredAuthorsRef.current.set(k, label)
+            changed = true
+          }
+          if (!discoveredMetaMeRef.current && hasExplicitFromMeMeta(m)) {
+            discoveredMetaMeRef.current = label
+            changed = true
+          }
+        }
+      }
+      if (!changed) return
+      const authors = Array.from(discoveredAuthorsRef.current.values())
+      const metaMeAuthor = discoveredMetaMeRef.current
+      const sig = `${authors.join('|')}::${metaMeAuthor || ''}`
+      if (sig !== discoveredSigRef.current) {
+        discoveredSigRef.current = sig
+        onTimelineContextDiscovered({ authors, metaMeAuthor })
+      }
+    },
+    [onTimelineContextDiscovered],
+  )
 
   const initBlocks = useCallback((count: number) => {
     totalRef.current = count
@@ -162,6 +235,7 @@ export const VirtualTimeline = React.forwardRef<VirtualTimelineHandle, Props>(fu
         for (let i = 0; i < res.messages.length; i++) {
           itemsRef.current.set(res.offset + i, res.messages[i])
         }
+        recordDiscoveredMessages(res.messages)
         evictDistantItems(aligned + PAGE_SIZE / 2)
         setRenderTick((t) => t + 1)
       } catch {
@@ -170,7 +244,7 @@ export const VirtualTimeline = React.forwardRef<VirtualTimelineHandle, Props>(fu
         inFlightStartsRef.current.delete(aligned)
       }
     },
-    [targetId, initBlocks, evictDistantItems],
+    [targetId, initBlocks, evictDistantItems, recordDiscoveredMessages],
   )
 
   const recomputeVisibleRange = useCallback(() => {
@@ -272,6 +346,7 @@ export const VirtualTimeline = React.forwardRef<VirtualTimelineHandle, Props>(fu
         for (let i = 0; i < res.messages.length; i++) {
           itemsRef.current.set(res.offset + i, res.messages[i])
         }
+        recordDiscoveredMessages(res.messages)
         const targetIdx =
           res.highlight_index != null
             ? res.offset + res.highlight_index
@@ -291,7 +366,7 @@ export const VirtualTimeline = React.forwardRef<VirtualTimelineHandle, Props>(fu
         }
       }
     },
-    [targetId, initBlocks, scrollToIndex, triggerHighlight],
+    [targetId, initBlocks, scrollToIndex, triggerHighlight, recordDiscoveredMessages],
   )
 
   const scrollToBottom = useCallback(async () => {
@@ -346,6 +421,9 @@ export const VirtualTimeline = React.forwardRef<VirtualTimelineHandle, Props>(fu
     heightsRef.current.clear()
     inFlightStartsRef.current.clear()
     pendingCenterIndexRef.current = null
+    discoveredSigRef.current = ''
+    discoveredAuthorsRef.current.clear()
+    discoveredMetaMeRef.current = null
     totalRef.current = 0
     blockSumsRef.current = new Float64Array(0)
     totalHeightRef.current = 0
@@ -373,6 +451,7 @@ export const VirtualTimeline = React.forwardRef<VirtualTimelineHandle, Props>(fu
           for (let i = 0; i < res.messages.length; i++) {
             itemsRef.current.set(res.offset + i, res.messages[i])
           }
+          recordDiscoveredMessages(res.messages)
           const targetIdx =
             res.highlight_index != null
               ? res.offset + res.highlight_index
@@ -412,6 +491,7 @@ export const VirtualTimeline = React.forwardRef<VirtualTimelineHandle, Props>(fu
         for (let i = 0; i < res.messages.length; i++) {
           itemsRef.current.set(res.offset + i, res.messages[i])
         }
+        recordDiscoveredMessages(res.messages)
         setLoading(false)
         setRenderTick((t) => t + 1)
         requestAnimationFrame(() => {
@@ -435,6 +515,11 @@ export const VirtualTimeline = React.forwardRef<VirtualTimelineHandle, Props>(fu
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetId, initialJumpMsgId, initialJumpSeq])
+
+  // При смене «Кто я» перерисовываем ленту, чтобы ResizeObserver пересчитал высоты серий
+  useEffect(() => {
+    setRenderTick((t) => t + 1)
+  }, [resolvedMeAuthor])
 
   // Update row height callback for measured rows
   const onMeasureRow = useCallback(
@@ -550,17 +635,21 @@ export const VirtualTimeline = React.forwardRef<VirtualTimelineHandle, Props>(fu
           </div>
         ) : (
           <div
-            className="relative mx-auto max-w-[700px] px-4 sm:px-8"
+            className="relative w-full"
             style={{ height: `${spacerHeight + 48}px` }}
             data-tick={renderTick}
           >
             {visibleIndices.map((idx) => {
               const msg = itemsRef.current.get(idx)
               const prevMsg = idx > 0 ? itemsRef.current.get(idx - 1) : undefined
+              const nextMsg = idx + 1 < total ? itemsRef.current.get(idx + 1) : undefined
               const topPx = Math.round(getOffsetTop(idx) * scale)
               const showDateSep =
                 msg != null &&
                 (idx === 0 || (prevMsg != null && dateKey(prevMsg.timestamp_utc) !== dateKey(msg.timestamp_utc)))
+              const sameSenderAsPrev = !showDateSep && isSameStreak(prevMsg, msg, resolvedMeAuthor)
+              const sameSenderAsNext = isSameStreak(msg, nextMsg, resolvedMeAuthor)
+              const mine = msg != null ? isMessageFromMe(msg, resolvedMeAuthor) : false
 
               return (
                 <MeasuredRow
@@ -583,6 +672,10 @@ export const VirtualTimeline = React.forwardRef<VirtualTimelineHandle, Props>(fu
                         msg={msg}
                         merged={isMerged}
                         chatTitle={chatTitle}
+                        isMine={mine}
+                        sameSenderAsPrev={sameSenderAsPrev}
+                        sameSenderAsNext={sameSenderAsNext}
+                        customPlatforms={customPlatforms}
                         highlightTerms={highlightTerms}
                         isJumpHighlighted={jumpHighlightId === msg.id}
                         isCurrentFindMatch={currentFindMsgId === msg.id}
@@ -648,11 +741,9 @@ function MeasuredRow({
   return (
     <div
       ref={elRef}
+      className="absolute inset-x-0 px-4 sm:px-8"
       style={{
-        position: 'absolute',
         top: `${topPx}px`,
-        left: '16px',
-        right: '16px',
         minHeight: `${Math.min(minHeight, 40)}px`,
       }}
     >

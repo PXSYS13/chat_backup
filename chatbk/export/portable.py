@@ -132,7 +132,72 @@ _PLATFORM_ALIASES: dict[str, str] = {
     "json": "generic",
 }
 
-_SELF_AUTHOR_NAMES = frozenset({"я", "вы", "you", "me"})
+_SELF_AUTHOR_NAMES = frozenset({"я", "вы", "you", "me", "self", "saved messages"})
+
+_CHAT_TITLE_PREFIX_RE = re.compile(
+    r"^(?:чат\s+whatsapp\s+с\s+|чат\s+whatsapp\s*[-–—:]?\s*|whatsapp\s+chat\s+with\s+|whatsapp\s+chat\s*[-–—:]?\s*|переписка\s+с\s+|чат\s+с\s+)",
+    re.IGNORECASE,
+)
+_CHAT_TITLE_PLATFORM_SUFFIX_RE = re.compile(
+    r"\s*\((?:whatsapp|telegram|vk|вк|вконтакте|discord|instagram|facebook|messenger|viber|signal|twitter|x|slack|ok|tg|wa|dc|ig|fb)\)\s*$",
+    re.IGNORECASE,
+)
+_IDENTITY_NON_WORD_RE = re.compile(r"[^\w\s]+", re.UNICODE)
+
+
+def _normalize_chat_identity(raw: Any) -> str:
+    """Normalize a chat title or author name for 1-on-1 DM peer matching."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    text = _CHAT_TITLE_PREFIX_RE.sub("", text).strip()
+    text = _CHAT_TITLE_PLATFORM_SUFFIX_RE.sub("", text).strip()
+    text = text.lower().replace("ё", "е").replace("_", " ")
+    text = _IDENTITY_NON_WORD_RE.sub(" ", text)
+    return " ".join(text.split())
+
+
+def _author_matches_title(author_norm: str, title_norm: str) -> bool:
+    if not author_norm or not title_norm:
+        return False
+    if author_norm == title_norm:
+        return True
+    if len(author_norm) >= 2 and (
+        f" {author_norm} " in f" {title_norm} " or f" {title_norm} " in f" {author_norm} "
+    ):
+        return True
+    if len(author_norm) >= 3 and len(title_norm) >= 3:
+        return author_norm in title_norm or title_norm in author_norm
+    return False
+
+
+def _resolve_inferred_me_author(chat_title: str, authors: list[str]) -> str | None:
+    """Infer outgoing ('me') author for a 1-on-1 chat by matching the peer against chat_title."""
+    distinct: list[str] = []
+    seen: set[str] = set()
+    for raw in authors:
+        clean = str(raw or "").strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            distinct.append(clean)
+
+    # If a standard self-author name is present, prefer it explicitly
+    for name in distinct:
+        if name.lower() in _SELF_AUTHOR_NAMES:
+            return name
+
+    if len(distinct) != 2:
+        return None
+
+    title_norm = _normalize_chat_identity(chat_title)
+    if not title_norm:
+        return None
+
+    matches = [name for name in distinct if _author_matches_title(_normalize_chat_identity(name), title_norm)]
+    if len(matches) == 1:
+        peer = matches[0]
+        return distinct[1] if distinct[0] == peer else distinct[0]
+    return None
 
 
 def _normalize_platform_slug(raw: Any) -> str:
@@ -193,8 +258,8 @@ def _resolve_platform_meta(slug: str, custom_map: dict[str, dict[str, str]]) -> 
     }
 
 
-def _detect_is_from_me(msg: dict[str, Any]) -> bool:
-    """Detect whether a message is outgoing ('me') from metadata or standard self-author labels."""
+def _detect_is_from_me(msg: dict[str, Any], *, inferred_me_author: str | None = None) -> bool:
+    """Detect whether a message is outgoing ('me') from metadata, self-author labels, or 1-on-1 DM peer match."""
     extra = msg.get("extra")
     if isinstance(extra, dict):
         for key in ("is_from_me", "from_me", "is_outgoing", "outgoing", "out"):
@@ -216,8 +281,12 @@ def _detect_is_from_me(msg: dict[str, Any]) -> bool:
         if role in ("other", "incoming", "peer", "in"):
             return False
 
-    author_low = str(msg.get("author") or "").strip().lower()
-    return author_low in _SELF_AUTHOR_NAMES
+    author = str(msg.get("author") or "").strip()
+    if author.lower() in _SELF_AUTHOR_NAMES:
+        return True
+    if inferred_me_author and author == inferred_me_author:
+        return True
+    return False
 
 
 def _safe_js_json(obj: Any) -> str:
@@ -348,11 +417,21 @@ def _build_portable_folder(
     for chat in chats:
         target_id = str(chat["target_id"])
         safe_id = _safe_chat_id(target_id)
+        chat_title = str(chat.get("title") or target_id)
         chat_sources = list(
             dict.fromkeys(
                 s for s in (_register_platform(src) for src in (chat.get("sources") or [])) if s
             )
         )
+        authors_raw = db.list_authors(target_id)
+        authors_unique = list(
+            dict.fromkeys(
+                str(a.get("canonical_author") or a.get("author") or "")
+                for a in authors_raw
+                if (a.get("canonical_author") or a.get("author"))
+            )
+        )
+        inferred_me_author = _resolve_inferred_me_author(chat_title, authors_unique)
 
         chunk_buf: list[dict[str, Any]] = []
         chunk_idx = 0
@@ -388,7 +467,7 @@ def _build_portable_folder(
                 "ts": int(msg["timestamp_utc"]),
                 "iso": msg.get("timestamp_iso") or "",
                 "author": msg.get("author") or "",
-                "mine": _detect_is_from_me(msg),
+                "mine": _detect_is_from_me(msg, inferred_me_author=inferred_me_author),
                 "text": msg.get("text") or "",
                 "entities": msg.get("entities") or [],
                 "type": msg.get("type") or "text",
@@ -440,21 +519,13 @@ def _build_portable_folder(
             _write_chat_chunk(data_dir, safe_id, target_id, chunk_idx, chunk_buf)
             chunk_idx += 1
 
-        authors_raw = db.list_authors(target_id)
-        authors_unique = list(
-            dict.fromkeys(
-                str(a.get("canonical_author") or a.get("author") or "")
-                for a in authors_raw
-                if (a.get("canonical_author") or a.get("author"))
-            )
-        )
         stats = compute_chat_stats(db, target_id)
 
         manifest_chats.append(
             {
                 "target_id": target_id,
                 "safe_id": safe_id,
-                "title": chat.get("title") or target_id,
+                "title": chat_title,
                 "sources": chat_sources,
                 "chat_type": chat.get("chat_type") or "personal",
                 "message_count": msg_count,
@@ -463,6 +534,7 @@ def _build_portable_folder(
                 "last_timestamp_utc": chat.get("last_timestamp_utc"),
                 "last_preview": chat.get("last_preview") or "",
                 "authors": authors_unique,
+                "inferred_me_author": inferred_me_author,
                 "stats": stats,
             }
         )
@@ -572,7 +644,8 @@ _PORTABLE_INDEX_HTML = r"""<!DOCTYPE html>
   --accent-ink: #ffffff;
   --accent-soft: #f5e9eb;
 
-  --mine: #efede8;
+  --mine: #f2e8ea;
+  --mine-rule: #e4d1d5;
   --wa: #2c7350;
   --wa-soft: #e5f0ea;
   --tg: #2d6596;
@@ -640,7 +713,8 @@ _PORTABLE_INDEX_HTML = r"""<!DOCTYPE html>
   --accent-ink: #2a0f15;
   --accent-soft: #3a2228;
 
-  --mine: #2a2a2e;
+  --mine: #2f2026;
+  --mine-rule: #49303a;
   --wa: #86c3a1;
   --wa-soft: #1f2c25;
   --tg: #8fb9e2;
@@ -685,6 +759,12 @@ _PORTABLE_INDEX_HTML = r"""<!DOCTYPE html>
 }
 
 *, *::before, *::after { box-sizing: border-box; }
+
+.no-theme-transition *,
+.no-theme-transition *::before,
+.no-theme-transition *::after {
+  transition: none !important;
+}
 
 html, body {
   margin: 0;
@@ -1178,7 +1258,7 @@ html, body {
 }
 
 .timeline-inner {
-  max-width: 700px;
+  max-width: 1120px;
   width: 100%;
   margin: 0 auto;
   display: flex;
@@ -1221,7 +1301,7 @@ html, body {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  max-width: 84%;
+  max-width: min(78%, 580px);
   padding: 2px 0;
 }
 
@@ -1232,7 +1312,7 @@ html, body {
 
 .msg-wrap.mine .bubble {
   background: var(--mine);
-  border-color: transparent;
+  border-color: var(--mine-rule);
   border-radius: 16px 16px 5px 16px;
 }
 
@@ -2296,25 +2376,68 @@ mark {
 
   function isSelfAuthorName(author) {
     var low = String(author || "").trim().toLowerCase();
-    return low === "я" || low === "вы" || low === "you" || low === "me";
+    return low === "я" || low === "вы" || low === "you" || low === "me" || low === "self" || low === "saved messages";
+  }
+
+  function normalizeChatIdentity(raw) {
+    var text = String(raw || "").trim();
+    if (!text) return "";
+    text = text.replace(/^(?:чат\s+whatsapp\s+с\s+|чат\s+whatsapp\s*[-–—:]?\s*|whatsapp\s+chat\s+with\s+|whatsapp\s+chat\s*[-–—:]?\s*|переписка\s+с\s+|чат\s+с\s+)/i, "").trim();
+    text = text.replace(/\s*\((?:whatsapp|telegram|vk|вк|вконтакте|discord|instagram|facebook|messenger|viber|signal|twitter|x|slack|ok|tg|wa|dc|ig|fb)\)\s*$/i, "").trim();
+    text = text.toLowerCase().replace(/ё/g, "е").replace(/_/g, " ");
+    text = text.replace(/[^0-9a-zа-я\s]+/gi, " ");
+    return text.replace(/\s+/g, " ").trim();
+  }
+
+  function authorMatchesTitle(authorNorm, titleNorm) {
+    if (!authorNorm || !titleNorm) return false;
+    if (authorNorm === titleNorm) return true;
+    if (authorNorm.length >= 2 && ((" " + titleNorm + " ").indexOf(" " + authorNorm + " ") !== -1 || (" " + authorNorm + " ").indexOf(" " + titleNorm + " ") !== -1)) {
+      return true;
+    }
+    if (authorNorm.length >= 3 && titleNorm.length >= 3) {
+      return titleNorm.indexOf(authorNorm) !== -1 || authorNorm.indexOf(titleNorm) !== -1;
+    }
+    return false;
+  }
+
+  function resolveInferredMeAuthor(chat) {
+    if (!chat) return null;
+    if (chat.inferred_me_author) return chat.inferred_me_author;
+    var authors = (chat.authors || []).filter(function (a) { return String(a || "").trim().length > 0; });
+    for (var i = 0; i < authors.length; i++) {
+      if (isSelfAuthorName(authors[i])) return authors[i];
+    }
+    if (authors.length !== 2) return null;
+    var titleNorm = normalizeChatIdentity(chat.title);
+    if (!titleNorm) return null;
+    var matches = authors.filter(function (a) { return authorMatchesTitle(normalizeChatIdentity(a), titleNorm); });
+    if (matches.length === 1) {
+      return authors[0] === matches[0] ? authors[1] : authors[0];
+    }
+    return null;
   }
 
   function isMessageMine(m) {
     var override = state.meAuthorByChat[state.activeChatId];
     if (override === "__none__") return false;
     if (override && override !== "__auto__") return String(m.author || "") === override;
-    if (m.mine === true) return true;
     var extra = m.extra || {};
     if (extra.is_from_me === true || extra.from_me === true || extra.outgoing === true || extra.is_outgoing === true || extra.out === 1 || extra.out === true) {
       return true;
     }
-    if (extra.is_from_me === false || extra.from_me === false || extra.outgoing === false) {
+    if (extra.is_from_me === false || extra.from_me === false || extra.outgoing === false || extra.is_outgoing === false || extra.out === 0) {
       return false;
     }
     var role = String(extra.sender_role || extra.direction || "").trim().toLowerCase();
-    if (role === "me" || role === "self" || role === "outgoing" || role === "owner") return true;
-    if (role === "other" || role === "incoming" || role === "peer") return false;
-    return isSelfAuthorName(m.author);
+    if (role === "me" || role === "self" || role === "outgoing" || role === "owner" || role === "out") return true;
+    if (role === "other" || role === "incoming" || role === "peer" || role === "in") return false;
+    if (m.mine === true) return true;
+    if (isSelfAuthorName(m.author)) return true;
+    var activeChat = state.chatsById[state.activeChatId];
+    var inferred = resolveInferredMeAuthor(activeChat);
+    if (inferred && String(m.author || "").trim() === inferred) return true;
+    return false;
   }
 
   function loadScript(src, onErr) {
@@ -2628,7 +2751,9 @@ mark {
       return;
     }
     var curVal = state.meAuthorByChat[chat.target_id] || "__auto__";
-    var opts = '<option value="__auto__">Я: авто</option><option value="__none__">Все слева</option>';
+    var inferred = resolveInferredMeAuthor(chat);
+    var autoLabel = inferred ? ("Авто (Я: " + inferred + ")") : "Я: авто";
+    var opts = '<option value="__auto__">' + escapeHtml(autoLabel) + '</option><option value="__none__">Все слева</option>';
     for (var i = 0; i < authors.length; i++) {
       opts += '<option value="' + escapeHtml(authors[i]) + '">Я: ' + escapeHtml(authors[i]) + "</option>";
     }
@@ -2949,9 +3074,13 @@ mark {
     } catch (e) {}
 
     document.getElementById("btnTheme").onclick = function () {
-      var cur = document.documentElement.getAttribute("data-theme");
+      var root = document.documentElement;
+      var cur = root.getAttribute("data-theme");
       var next = cur === "dark" ? "light" : "dark";
-      document.documentElement.setAttribute("data-theme", next);
+      root.classList.add("no-theme-transition");
+      root.setAttribute("data-theme", next);
+      void root.offsetHeight;
+      root.classList.remove("no-theme-transition");
       try { localStorage.setItem("chatbk_portable_theme", next); } catch (e) {}
     };
 

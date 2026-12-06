@@ -31,7 +31,8 @@
   --accent-ink: #ffffff;
   --accent-soft: #f5e9eb;
 
-  --mine: #efede8;         /* свои сообщения */
+  --mine: #f2e8ea;         /* свои сообщения — тёплый фарфор с оттенком бордо */
+  --mine-rule: #e4d1d5;
   --wa: #2c7350;
   --wa-soft: #e5f0ea;
   --tg: #2d6596;
@@ -90,7 +91,8 @@
   --accent-ink: #2a0f15;
   --accent-soft: #3a2228;
 
-  --mine: #2a2a2e;
+  --mine: #2f2026;         /* свои сообщения — глубокий графит с тёплым бордо */
+  --mine-rule: #49303a;
   --wa: #86c3a1;
   --wa-soft: #1f2c25;
   --tg: #8fb9e2;
@@ -148,6 +150,7 @@
   --color-accent-ink: var(--accent-ink);
   --color-accent-soft: var(--accent-soft);
   --color-mine: var(--mine);
+  --color-mine-rule: var(--mine-rule);
   --color-wa: var(--wa);
   --color-wa-soft: var(--wa-soft);
   --color-tg: var(--tg);

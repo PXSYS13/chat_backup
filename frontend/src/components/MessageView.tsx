@@ -11,15 +11,17 @@ import {
   Play,
   User,
 } from 'lucide-react'
-import type { ArchiveMessage, MediaAttachment, TextEntity } from '../types'
+import type { ArchiveMessage, MediaAttachment, PlatformMeta, TextEntity } from '../types'
 import {
+  authorToneIndex,
   encodeMediaUrl,
   formatBytes,
   formatDuration,
   formatFullDateTime,
   formatNumber,
   formatTimeHM,
-  isSelfAuthor,
+  initialsForTitle,
+  isMessageFromMe,
   safeHref,
 } from '../utils'
 import { HighlightText, SourceMark } from './Parts'
@@ -311,7 +313,9 @@ function MediaAttachmentView({
 }) {
   const missing = Boolean(item.missing) || !item.stored_relpath
   const kind = String(item.kind || 'document').toLowerCase()
-  const bubble = mine ? 'rounded-2xl rounded-br-md bg-mine' : 'rounded-2xl rounded-bl-md border border-rule bg-sheet'
+  const bubble = mine
+    ? 'rounded-2xl rounded-br-[6px] border border-mine-rule bg-mine'
+    : 'rounded-2xl rounded-bl-[6px] border border-rule bg-sheet shadow-[0_1px_2px_rgba(20,20,30,0.04)]'
 
   if (missing) {
     const whatMap: Record<string, string> = {
@@ -326,7 +330,7 @@ function MediaAttachmentView({
     const what = whatMap[kind] || 'Медиа'
     const reason = String(item.missing_reason || '').trim()
     return (
-      <div className="flex w-[min(100%,350px)] items-start gap-3 rounded-2xl border border-dashed border-rule-2 px-4 py-3 text-[13px] text-ink-2">
+      <div className="flex w-[min(72vw,350px)] max-w-full items-start gap-3 rounded-2xl border border-dashed border-rule-2 px-4 py-3 text-[13px] text-ink-2">
         <ImageOff size={17} className="mt-0.5 shrink-0 text-ink-3" />
         <div className="min-w-0">
           <div className="font-medium text-ink">
@@ -348,7 +352,7 @@ function MediaAttachmentView({
   if (kind === 'photo') {
     return (
       <figure
-        className={`w-[min(100%,380px)] cursor-pointer bg-sheet p-2 pb-2.5 shadow-print transition-transform duration-150 hover:scale-[1.005] ${
+        className={`w-[min(72vw,380px)] max-w-full cursor-pointer bg-sheet p-2 pb-2.5 shadow-print transition-transform duration-150 hover:scale-[1.005] ${
           mine ? '' : 'rotate-[-0.4deg]'
         }`}
         onClick={() =>
@@ -377,7 +381,7 @@ function MediaAttachmentView({
 
   if (kind === 'video') {
     return (
-      <figure className="w-[min(100%,380px)] bg-sheet p-2 pb-2.5 shadow-print">
+      <figure className="w-[min(72vw,380px)] max-w-full bg-sheet p-2 pb-2.5 shadow-print">
         <video
           src={url}
           controls
@@ -397,7 +401,7 @@ function MediaAttachmentView({
     const dur = formatDuration(item.duration_sec)
     const label = kind === 'voice' ? 'Голосовое сообщение' : fname
     return (
-      <div className={`w-[min(100%,330px)] px-3.5 py-2.5 ${bubble}`}>
+      <div className={`w-[min(72vw,330px)] max-w-full px-3.5 py-2.5 ${bubble}`}>
         <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px] text-ink-2">
           <span className="flex min-w-0 items-center gap-1.5 truncate font-medium">
             <Mic size={13} className="shrink-0 text-accent" />
@@ -440,7 +444,7 @@ function MediaAttachmentView({
     <a
       href={url}
       download={fname}
-      className={`flex w-[min(100%,330px)] items-center gap-3 px-4 py-3 transition-colors hover:border-accent ${bubble}`}
+      className={`flex w-[min(72vw,330px)] max-w-full items-center gap-3 px-4 py-3 transition-colors hover:border-accent ${bubble}`}
     >
       <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent">
         <FileText size={18} />
@@ -457,7 +461,9 @@ function MediaAttachmentView({
 
 function SpecialCardView({ msg, mine }: { msg: ArchiveMessage; mine: boolean }) {
   const extra = msg.extra || {}
-  const bubble = mine ? 'rounded-2xl rounded-br-md bg-mine' : 'rounded-2xl rounded-bl-md border border-rule bg-sheet'
+  const bubble = mine
+    ? 'rounded-2xl rounded-br-[6px] border border-mine-rule bg-mine'
+    : 'rounded-2xl rounded-bl-[6px] border border-rule bg-sheet shadow-[0_1px_2px_rgba(20,20,30,0.04)]'
 
   if (msg.type === 'poll' && extra.poll && typeof extra.poll === 'object') {
     const poll = extra.poll as {
@@ -480,7 +486,7 @@ function SpecialCardView({ msg, mine }: { msg: ArchiveMessage; mine: boolean }) 
       Number(poll.total_voters) || parsed.reduce((acc, o) => acc + o.votes, 0)
 
     return (
-      <div className={`w-[min(100%,350px)] px-4 py-3 ${bubble}`}>
+      <div className={`w-[min(72vw,350px)] max-w-full px-4 py-3 ${bubble}`}>
         <div className="text-[12px] text-ink-3">
           Опрос · {formatNumber(totalVoters)} {poll.closed ? '· завершён' : 'голосов'}
         </div>
@@ -527,8 +533,10 @@ function SpecialCardView({ msg, mine }: { msg: ArchiveMessage; mine: boolean }) 
 
     return (
       <div
-        className={`w-[min(100%,300px)] overflow-hidden ${
-          mine ? 'rounded-2xl bg-mine' : 'rounded-2xl border border-rule bg-sheet'
+        className={`w-[min(72vw,300px)] max-w-full overflow-hidden ${
+          mine
+            ? 'rounded-2xl rounded-br-[6px] border border-mine-rule bg-mine'
+            : 'rounded-2xl rounded-bl-[6px] border border-rule bg-sheet shadow-[0_1px_2px_rgba(20,20,30,0.04)]'
         }`}
       >
         {/* Чистая офлайн SVG-подложка карты без внешних запросов */}
@@ -584,7 +592,7 @@ function SpecialCardView({ msg, mine }: { msg: ArchiveMessage; mine: boolean }) 
     const fullName = [c.first_name, c.last_name].filter(Boolean).join(' ') || c.name || 'Контакт'
     const phone = c.phone_number || c.phone || ''
     return (
-      <div className={`flex w-[min(100%,300px)] items-center gap-3 px-4 py-3 ${bubble}`}>
+      <div className={`flex w-[min(72vw,300px)] max-w-full items-center gap-3 px-4 py-3 ${bubble}`}>
         <span className="grid size-10 shrink-0 place-items-center rounded-full bg-sheet-2 text-ink-2">
           <User size={18} />
         </span>
@@ -599,10 +607,32 @@ function SpecialCardView({ msg, mine }: { msg: ArchiveMessage; mine: boolean }) 
   return null
 }
 
+const AUTHOR_AVATAR_TONES = [
+  'bg-accent-soft text-accent border-accent/20',
+  'bg-src-whatsapp-soft text-src-whatsapp border-src-whatsapp/20',
+  'bg-src-telegram-soft text-src-telegram border-src-telegram/20',
+  'bg-src-viber-soft text-src-viber border-src-viber/20',
+  'bg-src-ok-soft text-src-ok border-src-ok/20',
+  'bg-src-discord-soft text-src-discord border-src-discord/20',
+] as const
+
+const AUTHOR_NAME_TONES = [
+  'text-accent',
+  'text-src-whatsapp',
+  'text-src-telegram',
+  'text-src-viber',
+  'text-src-ok',
+  'text-src-discord',
+] as const
+
 export function MessageView({
   msg,
   merged,
   chatTitle,
+  isMine,
+  sameSenderAsPrev,
+  sameSenderAsNext,
+  customPlatforms,
   highlightTerms,
   isJumpHighlighted,
   isCurrentFindMatch,
@@ -613,6 +643,10 @@ export function MessageView({
   msg: ArchiveMessage
   merged?: boolean
   chatTitle?: string
+  isMine?: boolean
+  sameSenderAsPrev?: boolean
+  sameSenderAsNext?: boolean
+  customPlatforms?: PlatformMeta[]
   highlightTerms?: string[]
   isJumpHighlighted?: boolean
   isCurrentFindMatch?: boolean
@@ -625,7 +659,10 @@ export function MessageView({
   if (type === 'system' || type === 'call') {
     const txt = msg.text || (type === 'call' ? 'Звонок' : 'Системное событие')
     return (
-      <div className="flex justify-center py-2">
+      <div
+        data-msg-id={msg.id}
+        className={`flex justify-center py-2 ${isJumpHighlighted ? 'msg-jump-highlight' : ''}`}
+      >
         <span className="inline-flex items-center gap-1.5 rounded-full border border-rule bg-sheet/80 px-3 py-1 text-[12px] text-ink-3">
           {type === 'call' && <Phone size={12} />}
           <span>{txt}</span>
@@ -640,7 +677,10 @@ export function MessageView({
     const authorPart = msg.author ? `${msg.author}: ` : ''
     const txt = msg.text || 'Сообщение удалено'
     return (
-      <div className="flex justify-center py-1.5">
+      <div
+        data-msg-id={msg.id}
+        className={`flex justify-center py-1.5 ${isJumpHighlighted ? 'msg-jump-highlight' : ''}`}
+      >
         <span className="rounded-full border border-dashed border-rule-2 px-3 py-1 text-[12px] italic text-ink-3">
           {authorPart}
           {txt} · {formatTimeHM(msg.timestamp_utc)}
@@ -649,9 +689,15 @@ export function MessageView({
     )
   }
 
-  const mine = isSelfAuthor(msg.author)
-  const align = mine ? 'items-end' : 'items-start'
-  const bubble = mine ? 'rounded-2xl rounded-br-md bg-mine' : 'rounded-2xl rounded-bl-md border border-rule bg-sheet'
+  const mine = isMine !== undefined ? isMine : isMessageFromMe(msg, null)
+  const toneIdx = authorToneIndex(msg.author)
+  const bubble = mine
+    ? `rounded-2xl ${sameSenderAsNext ? 'rounded-br-[10px]' : 'rounded-br-[5px]'} ${
+        sameSenderAsPrev ? 'rounded-tr-[10px]' : ''
+      } border border-mine-rule bg-mine`
+    : `rounded-2xl ${sameSenderAsNext ? 'rounded-bl-[10px]' : 'rounded-bl-[5px]'} ${
+        sameSenderAsPrev ? 'rounded-tl-[10px]' : ''
+      } border border-rule bg-sheet shadow-[0_1px_2px_rgba(20,20,30,0.04)]`
   const hasMedia = Array.isArray(msg.media) && msg.media.length > 0
   const pollObj =
     type === 'poll' && msg.extra?.poll && typeof msg.extra.poll === 'object'
@@ -692,151 +738,184 @@ export function MessageView({
   return (
     <div
       data-msg-id={msg.id}
-      className={`group relative flex flex-col ${align} py-1.5 ${isJumpHighlighted ? 'msg-jump-highlight' : ''}`}
+      data-msg-side={mine ? 'mine' : 'peer'}
+      className={`group relative flex w-full ${mine ? 'justify-end' : 'justify-start'} ${
+        sameSenderAsPrev ? 'pt-0.5' : 'pt-2.5'
+      } ${sameSenderAsNext ? 'pb-0.5' : 'pb-1.5'} ${isJumpHighlighted ? 'msg-jump-highlight' : ''}`}
     >
-      {msg.forwarded_from && (
-        <div className="mb-1 flex items-center gap-1.5 px-1 text-[12px] text-ink-3">
-          <Forward size={12} /> Переслано от{' '}
-          <span className="font-medium text-ink-2">{msg.forwarded_from}</span>
-        </div>
-      )}
-
-      {singlePhotoWithCaption ? (
-        <figure
-          className={`w-[min(100%,380px)] bg-sheet p-2 pb-3 shadow-print ${mine ? '' : 'rotate-[-0.4deg]'}`}
-        >
-          <img
-            src={encodeMediaUrl(msg.media[0].stored_relpath)}
-            alt={msg.media[0].filename || ''}
-            loading="lazy"
-            onClick={() =>
-              onOpenLightbox?.({
-                url: encodeMediaUrl(msg.media[0].stored_relpath),
-                kind: 'photo',
-                filename: msg.media[0].filename,
-                caption: msg.text || undefined,
-                author: msg.author,
-                chatTitle,
-                dateLabel: formatFullDateTime(msg.timestamp_utc),
-                msgId: msg.id,
-                isFavorite: isFav,
-              })
-            }
-            className="max-h-[340px] w-full cursor-pointer bg-sheet-2 object-cover"
-          />
-          {msg.text && (
-            <figcaption className="px-1.5 pt-2.5 font-serif text-[14.5px] leading-snug text-ink">
-              <FormattedText
-                text={msg.text}
-                entities={msg.entities}
-                highlightTerms={highlightTerms}
-                currentHighlight={isCurrentFindMatch}
-              />
-            </figcaption>
-          )}
-        </figure>
-      ) : (
-        <div className="flex max-w-[min(100%,490px)] flex-col gap-1.5">
-          {hasSpecial && <SpecialCardView msg={msg} mine={mine} />}
-
-          {hasMedia && (
-            <div className="flex flex-col gap-1.5">
-              {msg.media.map((item, i) => (
-                <MediaAttachmentView
-                  key={`${msg.id}-m${i}`}
-                  item={item}
-                  msg={msg}
-                  mine={mine}
-                  chatTitle={chatTitle}
-                  onOpenLightbox={onOpenLightbox}
-                />
-              ))}
-            </div>
-          )}
-
-          {showTextBubble && (
-            <div className={`px-4 py-2.5 text-[14.5px] leading-relaxed text-ink ${bubble}`}>
-              {msg.reply_preview ? (
-                <button
-                  type="button"
-                  onClick={() => onJumpToMsg?.(msg.reply_preview!.id)}
-                  title="Перейти к исходному сообщению"
-                  className="mb-1.5 flex w-full cursor-pointer gap-2 border-l-2 border-accent/60 pl-2 text-left text-[12.5px] text-ink-2 transition-colors hover:text-ink"
-                >
-                  <CornerUpLeft size={12} className="mt-0.5 shrink-0" />
-                  <span className="line-clamp-1">
-                    <b className="font-medium">{msg.reply_preview.author || 'Сообщение'}:</b>{' '}
-                    {msg.reply_preview.text || '[Медиа]'}
-                  </span>
-                </button>
-              ) : msg.reply_to ? (
-                <div className="mb-1.5 flex items-center gap-1.5 border-l-2 border-rule-2 pl-2 text-[12px] text-ink-3">
-                  <CornerUpLeft size={11} />
-                  <span>Ответ на сообщение #{msg.reply_to}</span>
-                </div>
-              ) : null}
-
-              {msg.text ? (
-                <FormattedText
-                  text={msg.text}
-                  entities={msg.entities}
-                  highlightTerms={highlightTerms}
-                  currentHighlight={isCurrentFindMatch}
-                />
-              ) : !hasMedia && !hasSpecial ? (
-                <span className="text-[13px] italic text-ink-3">[Пустое сообщение]</span>
-              ) : null}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Метаданные: автор, время, изменено, источник, реакции, закладка */}
-      <div className="mt-1 flex flex-wrap items-center gap-2 px-1 text-[11.5px] text-ink-3" title={fullTip}>
-        {!mine && msg.author && <span className="font-medium text-ink-2">{msg.author}</span>}
-        <span>{formatTimeHM(msg.timestamp_utc)}</span>
-        {msg.edited && <span className="italic">изменено</span>}
-        {merged && <SourceMark source={msg.source} className="opacity-85" />}
-        {Array.isArray(msg.reactions) && msg.reactions.length > 0 && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-sheet-2 px-2 py-0.5 text-[12px] text-ink">
-            {msg.reactions.map((r, i) => (
-              <span key={`${r.emoji}-${i}`} title={r.authors?.join(', ') || undefined}>
-                {r.emoji}
-                {r.count && r.count > 1 ? <span className="ml-0.5 text-[10.5px] text-ink-3">{r.count}</span> : null}
+      <div
+        className={`flex max-w-[min(92%,640px)] sm:max-w-[min(78%,640px)] items-end gap-2.5 ${
+          mine ? 'flex-row-reverse' : 'flex-row'
+        }`}
+      >
+        {/* Аватар собеседника слева (в конце серии сообщений одного автора) */}
+        {!mine && (
+          <div className="w-[30px] shrink-0 self-end pb-[22px]" aria-hidden="true">
+            {!sameSenderAsNext && msg.author ? (
+              <span
+                title={msg.author}
+                className={`grid size-[30px] place-items-center rounded-full border text-[11px] font-semibold tracking-tight select-none ${AUTHOR_AVATAR_TONES[toneIdx]}`}
+              >
+                {initialsForTitle(msg.author)}
               </span>
-            ))}
-          </span>
+            ) : null}
+          </div>
         )}
-        {isFav && (
-          <button
-            type="button"
-            onClick={() => onToggleFavorite?.(msg.id, true)}
-            aria-label="Убрать из избранного"
-            title="Убрать из избранного"
-            className="inline-flex cursor-pointer items-center text-accent"
-          >
-            <Bookmark size={12} className="fill-accent text-accent" />
-          </button>
-        )}
-      </div>
 
-      {/* Кнопка закладки при наведении */}
-      {onToggleFavorite && (
-        <button
-          type="button"
-          data-testid={`fav-btn-${msg.id}`}
-          onClick={() => onToggleFavorite(msg.id, isFav)}
-          aria-label={isFav ? 'Убрать из избранного' : 'Добавить в избранное'}
-          title={isFav ? 'Убрать из избранного' : 'Добавить в избранное'}
-          className={`absolute top-1.5 grid size-7 cursor-pointer place-items-center rounded-full bg-sheet shadow-[0_0_0_1px_var(--rule)] transition-opacity duration-150 focus-visible:opacity-100 ${
-            isFav
-              ? 'text-accent opacity-100'
-              : 'text-ink-3 opacity-0 group-hover:opacity-100 hover:text-accent'
-          } ${mine ? 'left-0' : 'right-0'}`}
-        >
-          <Bookmark size={13} className={isFav ? 'fill-accent' : ''} />
-        </button>
-      )}
+        <div className={`flex min-w-0 flex-col ${mine ? 'items-end' : 'items-start'}`}>
+          {/* Имя отправителя над первым сообщением в серии (для входящих) */}
+          {!mine && !sameSenderAsPrev && msg.author && (
+            <div className={`mb-1 px-1 text-[12px] font-semibold leading-none ${AUTHOR_NAME_TONES[toneIdx]}`}>
+              {msg.author}
+            </div>
+          )}
+
+          {msg.forwarded_from && (
+            <div className="mb-1 flex items-center gap-1.5 px-1 text-[12px] text-ink-3">
+              <Forward size={12} /> Переслано от{' '}
+              <span className="font-medium text-ink-2">{msg.forwarded_from}</span>
+            </div>
+          )}
+
+          {/* Строка пузыря + кнопка закладки рядом с пузырём */}
+          <div className={`flex max-w-full items-end gap-1.5 ${mine ? 'flex-row-reverse' : 'flex-row'}`}>
+            {singlePhotoWithCaption ? (
+              <figure
+                className={`w-[min(72vw,380px)] max-w-full bg-sheet p-2 pb-3 shadow-print ${mine ? '' : 'rotate-[-0.4deg]'}`}
+              >
+                <img
+                  src={encodeMediaUrl(msg.media[0].stored_relpath)}
+                  alt={msg.media[0].filename || ''}
+                  loading="lazy"
+                  onClick={() =>
+                    onOpenLightbox?.({
+                      url: encodeMediaUrl(msg.media[0].stored_relpath),
+                      kind: 'photo',
+                      filename: msg.media[0].filename,
+                      caption: msg.text || undefined,
+                      author: msg.author,
+                      chatTitle,
+                      dateLabel: formatFullDateTime(msg.timestamp_utc),
+                      msgId: msg.id,
+                      isFavorite: isFav,
+                    })
+                  }
+                  className="max-h-[340px] w-full cursor-pointer bg-sheet-2 object-cover"
+                />
+                {msg.text && (
+                  <figcaption className="px-1.5 pt-2.5 font-serif text-[14.5px] leading-snug text-ink">
+                    <FormattedText
+                      text={msg.text}
+                      entities={msg.entities}
+                      highlightTerms={highlightTerms}
+                      currentHighlight={isCurrentFindMatch}
+                    />
+                  </figcaption>
+                )}
+              </figure>
+            ) : (
+              <div className={`flex min-w-0 max-w-full flex-col gap-1.5 ${mine ? 'items-end' : 'items-start'}`}>
+                {hasSpecial && <SpecialCardView msg={msg} mine={mine} />}
+
+                {hasMedia && (
+                  <div className={`flex max-w-full flex-col gap-1.5 ${mine ? 'items-end' : 'items-start'}`}>
+                    {msg.media.map((item, i) => (
+                      <MediaAttachmentView
+                        key={`${msg.id}-m${i}`}
+                        item={item}
+                        msg={msg}
+                        mine={mine}
+                        chatTitle={chatTitle}
+                        onOpenLightbox={onOpenLightbox}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {showTextBubble && (
+                  <div className={`w-fit max-w-full break-words px-3.5 py-2 text-[14.5px] leading-relaxed text-ink ${bubble}`}>
+                    {msg.reply_preview ? (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToMsg?.(msg.reply_preview!.id)}
+                        title="Перейти к исходному сообщению"
+                        className="mb-1.5 flex w-full cursor-pointer gap-2 border-l-2 border-accent/60 pl-2 text-left text-[12.5px] text-ink-2 transition-colors hover:text-ink"
+                      >
+                        <CornerUpLeft size={12} className="mt-0.5 shrink-0" />
+                        <span className="line-clamp-1">
+                          <b className="font-medium">{msg.reply_preview.author || 'Сообщение'}:</b>{' '}
+                          {msg.reply_preview.text || '[Медиа]'}
+                        </span>
+                      </button>
+                    ) : msg.reply_to ? (
+                      <div className="mb-1.5 flex items-center gap-1.5 border-l-2 border-rule-2 pl-2 text-[12px] text-ink-3">
+                        <CornerUpLeft size={11} />
+                        <span>Ответ на сообщение #{msg.reply_to}</span>
+                      </div>
+                    ) : null}
+
+                    {msg.text ? (
+                      <FormattedText
+                        text={msg.text}
+                        entities={msg.entities}
+                        highlightTerms={highlightTerms}
+                        currentHighlight={isCurrentFindMatch}
+                      />
+                    ) : !hasMedia && !hasSpecial ? (
+                      <span className="text-[13px] italic text-ink-3">[Пустое сообщение]</span>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Кнопка закладки рядом с пузырём (всегда видима для избранных, по наведению для остальных) */}
+            {onToggleFavorite && (
+              <button
+                type="button"
+                data-testid={`fav-btn-${msg.id}`}
+                onClick={() => onToggleFavorite(msg.id, isFav)}
+                aria-label={isFav ? 'Убрать из избранного' : 'Добавить в избранное'}
+                title={isFav ? 'Убрать из избранного' : 'Добавить в избранное'}
+                className={`mb-0.5 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full bg-sheet shadow-[0_0_0_1px_var(--rule)] transition-opacity duration-150 focus-visible:opacity-100 ${
+                  isFav
+                    ? 'text-accent opacity-100'
+                    : 'text-ink-3 opacity-0 group-hover:opacity-100 hover:text-accent'
+                }`}
+              >
+                <Bookmark size={13} className={isFav ? 'fill-accent' : ''} />
+              </button>
+            )}
+          </div>
+
+          {/* Метаданные: время, изменено, источник, реакции */}
+          <div
+            className={`mt-1 flex flex-wrap items-center gap-2 px-1 text-[11.5px] text-ink-3 ${
+              mine ? 'justify-end' : 'justify-start'
+            }`}
+            title={fullTip}
+          >
+            <span>{formatTimeHM(msg.timestamp_utc)}</span>
+            {msg.edited && <span className="italic">изменено</span>}
+            {merged && <SourceMark source={msg.source} customPlatforms={customPlatforms} className="opacity-85" />}
+            {Array.isArray(msg.reactions) && msg.reactions.length > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-sheet-2 px-2 py-0.5 text-[12px] text-ink">
+                {msg.reactions.map((r, i) => (
+                  <span key={`${r.emoji}-${i}`} title={r.authors?.join(', ') || undefined}>
+                    {r.emoji}
+                    {r.count && r.count > 1 ? <span className="ml-0.5 text-[10.5px] text-ink-3">{r.count}</span> : null}
+                  </span>
+                ))}
+              </span>
+            )}
+            {isFav && !onToggleFavorite && (
+              <span className="inline-flex items-center text-accent" title="В избранном">
+                <Bookmark size={12} className="fill-accent text-accent" />
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   )
 }

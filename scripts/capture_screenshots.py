@@ -1261,6 +1261,15 @@ def capture_app_screenshots(
     page.locator(f'[data-chat-id="{family_tid}"]').click()
     page.wait_for_selector('[data-testid="timeline-viewport"] img', timeout=10000)
     page.wait_for_selector('[data-msg-id]', timeout=10000)
+    # Pick «Дмитрий» in «Кто я?» picker so main screenshots showcase real left/right messenger split
+    me_btn = page.locator('[data-testid="me-author-picker"]')
+    if me_btn.count() > 0:
+        me_btn.click()
+        page.wait_for_timeout(150)
+        dima_opt = page.locator('[role="dialog"] button, [data-testid="me-author-popover"] button, header button', has_text="Дмитрий")
+        if dima_opt.count() > 0:
+            dima_opt.first.click()
+            page.wait_for_timeout(200)
     _wait_ui_ready(page)
 
     # Pin VirtualTimeline cleanly to bottom after photo height measurement and wait for floating date pill to fade
@@ -1424,6 +1433,14 @@ def capture_app_screenshots(
     # Select the merged family chat in the portable archive
     portable_page.locator("#chatList .chat-item").first.click()
     portable_page.wait_for_selector("#timeline .bubble", timeout=10000)
+    if portable_page.locator("#meAuthorSelect").count() > 0:
+        try:
+            portable_page.select_option("#meAuthorSelect", label="Дмитрий")
+        except Exception:
+            try:
+                portable_page.select_option("#meAuthorSelect", value="Дмитрий")
+            except Exception:
+                pass
     _wait_ui_ready(portable_page)
     portable_page.evaluate(
         """() => {

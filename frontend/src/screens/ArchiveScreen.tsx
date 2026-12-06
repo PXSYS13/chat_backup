@@ -1,30 +1,45 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive as ArchiveIcon,
+  ArrowLeftRight,
   BarChart3,
   CalendarDays,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronUp,
+  RotateCcw,
   Search,
+  UserCheck,
   X,
 } from 'lucide-react'
 import { api } from '../api'
-import type { ChatSummary, PlatformMeta, SearchHit, Section } from '../types'
+import type { AuthorInfo, ChatSummary, PlatformMeta, SearchHit, Section } from '../types'
 import {
   formatMessagesCount,
+  formatNumber,
   formatShortDate,
   formatSpanYears,
   initialsForTitle,
+  loadGlobalMeAuthor,
+  loadMeAuthorOverrides,
+  ME_NONE_SENTINEL,
   normalizeRu,
+  resolveMeAuthor,
+  saveGlobalMeAuthor,
+  saveMeAuthorOverride,
 } from '../utils'
 import { getPlatformInfo, getPlatformSourcesFromChat, platformStyleVars } from '../platforms'
 import { Avatar, EmptyArchive, SourceMark } from '../components/Parts'
 import { DateJump } from '../components/DateJump'
-import { VirtualTimeline, type VirtualTimelineHandle } from '../components/VirtualTimeline'
+import {
+  VirtualTimeline,
+  type TimelineDiscoveredContext,
+  type VirtualTimelineHandle,
+} from '../components/VirtualTimeline'
 import type { LightboxEntry } from '../components/Lightbox'
 
-type OpenPanel = 'none' | 'find' | 'date'
+type OpenPanel = 'none' | 'find' | 'date' | 'me'
 
 export function ArchiveScreen({
   chats,
@@ -63,8 +78,17 @@ export function ArchiveScreen({
   const [findIndex, setFindIndex] = useState(0)
   const [findLoading, setFindLoading] = useState(false)
 
+  // Участники активной переписки и выбор «Кто я» (сообщения справа)
+  const [meOverrides, setMeOverrides] = useState<Record<string, string>>(() => loadMeAuthorOverrides())
+  const [globalMeAuthor, setGlobalMeAuthor] = useState<string | null>(() => loadGlobalMeAuthor())
+  const [chatAuthors, setChatAuthors] = useState<AuthorInfo[]>([])
+  const [timelineCtx, setTimelineCtx] = useState<TimelineDiscoveredContext>({
+    authors: [],
+    metaMeAuthor: null,
+  })
+
   const timelineRef = useRef<VirtualTimelineHandle | null>(null)
-  const dateBtnWrapRef = useRef<HTMLDivElement | null>(null)
+  const headerActionsRef = useRef<HTMLDivElement | null>(null)
 
   // Динамические платформы, реально присутствующие в архиве
   const { presentPlatforms, mergedCount } = useMemo(() => {
@@ -119,11 +143,11 @@ export function ArchiveScreen({
     return chats[0] || null
   }, [chats, activeTargetId])
 
-  // Close DateJump when clicking outside
+  // Close DateJump or Me-Author popover when clicking outside
   useEffect(() => {
-    if (openPanel !== 'date') return
+    if (openPanel !== 'date' && openPanel !== 'me') return
     const onDown = (e: MouseEvent) => {
-      if (dateBtnWrapRef.current && !dateBtnWrapRef.current.contains(e.target as Node)) {
+      if (headerActionsRef.current && !headerActionsRef.current.contains(e.target as Node)) {
         setOpenPanel('none')
       }
     }
@@ -137,6 +161,93 @@ export function ArchiveScreen({
       window.removeEventListener('keydown', onKey)
     }
   }, [openPanel])
+
+  // Загружаем список участников текущего чата для точного разделения лево/право
+  useEffect(() => {
+    const tid = activeChat?.target_id
+    setChatAuthors([])
+    setTimelineCtx({ authors: [], metaMeAuthor: null })
+    if (!tid) return
+    let cancelled = false
+    api
+      .getAuthors(tid)
+      .then((res) => {
+        if (!cancelled) setChatAuthors(res.authors || [])
+      })
+      .catch(() => {
+        if (!cancelled) setChatAuthors([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeChat?.target_id])
+
+  const handleTimelineContext = useCallback((ctx: TimelineDiscoveredContext) => {
+    setTimelineCtx(ctx)
+  }, [])
+
+  // Агрегированные участники активного чата (из /api/chats/<id>/authors + загруженных сообщений)
+  const participants = useMemo(() => {
+    const map = new Map<string, { name: string; count: number }>()
+    for (const a of chatAuthors) {
+      const name = String(a.canonical_author || a.author || '').trim()
+      if (!name) continue
+      const key = normalizeRu(name)
+      const prev = map.get(key)
+      if (prev) prev.count += Number(a.count || 0)
+      else map.set(key, { name, count: Number(a.count || 0) })
+    }
+    for (const rawName of timelineCtx.authors) {
+      const name = rawName.trim()
+      if (!name) continue
+      const key = normalizeRu(name)
+      if (!map.has(key)) {
+        map.set(key, { name, count: 0 })
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+  }, [chatAuthors, timelineCtx.authors])
+
+  const activeOverride = activeChat ? meOverrides[activeChat.target_id] ?? null : null
+
+  const resolvedMeAuthor = useMemo(() => {
+    if (!activeChat) return null
+    return resolveMeAuthor({
+      chatId: activeChat.target_id,
+      chatTitle: activeChat.title,
+      authors: participants.map((p) => ({
+        author: p.name,
+        canonical_author: p.name,
+        count: Math.max(1, p.count),
+      })),
+      metaMeAuthor: timelineCtx.metaMeAuthor,
+      explicitOverride: activeOverride,
+      globalMeAuthor,
+    })
+  }, [activeChat, participants, timelineCtx.metaMeAuthor, activeOverride, globalMeAuthor])
+
+  function handleSelectMeAuthor(value: string | null) {
+    if (!activeChat) return
+    const nextMap = saveMeAuthorOverride(activeChat.target_id, value)
+    setMeOverrides(nextMap)
+    if (value && value !== ME_NONE_SENTINEL) {
+      saveGlobalMeAuthor(value)
+      setGlobalMeAuthor(value)
+    }
+    setOpenPanel('none')
+  }
+
+  function handleSwapSides() {
+    if (!activeChat || participants.length < 2) return
+    const first = participants[0].name
+    const second = participants[1].name
+    const isFirstCurrentlyMe =
+      resolvedMeAuthor != null &&
+      resolvedMeAuthor !== ME_NONE_SENTINEL &&
+      normalizeRu(resolvedMeAuthor) === normalizeRu(first)
+    const nextMe = isFirstCurrentlyMe ? second : first
+    handleSelectMeAuthor(nextMe)
+  }
 
   // Ctrl+F opens in-chat search bar
   useEffect(() => {
@@ -418,7 +529,44 @@ export function ArchiveScreen({
             </div>
           </div>
 
-          <div ref={dateBtnWrapRef} className="relative flex items-center gap-1">
+          <div ref={headerActionsRef} className="relative flex items-center gap-1">
+            {participants.length > 0 && (
+              <button
+                type="button"
+                data-testid="me-author-picker"
+                aria-label="Выбрать, чьи сообщения показывать справа"
+                aria-expanded={openPanel === 'me'}
+                title={
+                  resolvedMeAuthor && resolvedMeAuthor !== ME_NONE_SENTINEL
+                    ? `Ваши сообщения справа: ${resolvedMeAuthor}. Нажмите, чтобы поменять сторону.`
+                    : 'Выберите себя, чтобы разделить переписку на левую и правую стороны'
+                }
+                onClick={() => setOpenPanel((p) => (p === 'me' ? 'none' : 'me'))}
+                className={`mr-1 inline-flex h-8 max-w-[175px] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] transition-colors duration-150 ${
+                  openPanel === 'me'
+                    ? 'border-accent bg-accent-soft text-accent'
+                    : 'border-rule bg-sheet text-ink-2 hover:border-rule-2 hover:text-ink'
+                }`}
+              >
+                <UserCheck
+                  size={13}
+                  strokeWidth={1.9}
+                  className={
+                    resolvedMeAuthor && resolvedMeAuthor !== ME_NONE_SENTINEL
+                      ? 'shrink-0 text-accent'
+                      : 'shrink-0 text-ink-3'
+                  }
+                />
+                <span className="truncate">
+                  {resolvedMeAuthor === ME_NONE_SENTINEL
+                    ? 'Все слева'
+                    : resolvedMeAuthor
+                      ? `Я: ${resolvedMeAuthor}`
+                      : 'Кто я?'}
+                </span>
+              </button>
+            )}
+
             <HeadBtn
               label="Найти в переписке"
               on={openPanel === 'find'}
@@ -440,6 +588,84 @@ export function ArchiveScreen({
             <HeadBtn label="Экспорт" onClick={() => onOpenExport(activeChat.target_id)}>
               <ArchiveIcon size={16} strokeWidth={1.8} />
             </HeadBtn>
+
+            {openPanel === 'me' && (
+              <div
+                data-testid="me-author-popover"
+                style={{ transformOrigin: 'top right' }}
+                className="cbk-pop-in absolute top-11 right-0 z-30 w-[min(90vw,288px)] rounded-xl border border-rule bg-sheet p-3 text-ink shadow-print"
+              >
+                <div className="px-1.5 pb-2">
+                  <div className="font-serif text-[15px] font-medium">Кто вы в этом чате?</div>
+                  <p className="mt-0.5 text-[11.5px] leading-snug text-ink-3">
+                    Ваши сообщения будут справа, а собеседника — слева.
+                  </p>
+                </div>
+
+                {participants.length === 2 && (
+                  <button
+                    type="button"
+                    data-testid="btn-swap-sides"
+                    onClick={handleSwapSides}
+                    className="mb-2 flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-accent-soft px-3 py-2 text-[12.5px] font-medium text-accent transition-colors hover:brightness-95"
+                  >
+                    <ArrowLeftRight size={14} />
+                    <span>Поменять местами</span>
+                  </button>
+                )}
+
+                <div className="scroll-thin max-h-52 space-y-0.5 overflow-y-auto">
+                  {participants.map((p, i) => {
+                    const selected =
+                      resolvedMeAuthor != null &&
+                      resolvedMeAuthor !== ME_NONE_SENTINEL &&
+                      normalizeRu(resolvedMeAuthor) === normalizeRu(p.name)
+                    return (
+                      <button
+                        key={p.name}
+                        type="button"
+                        onClick={() => handleSelectMeAuthor(p.name)}
+                        className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors ${
+                          selected ? 'bg-sheet-2 font-medium text-ink' : 'text-ink-2 hover:bg-sheet-2/70 hover:text-ink'
+                        }`}
+                      >
+                        <Avatar initials={initialsForTitle(p.name)} size={24} tone={i} />
+                        <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                        {p.count > 0 && (
+                          <span className="shrink-0 text-[11px] text-ink-3">{formatNumber(p.count)}</span>
+                        )}
+                        {selected && <Check size={14} className="shrink-0 text-accent" />}
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <div className="mt-2 space-y-0.5 border-t border-rule pt-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectMeAuthor(ME_NONE_SENTINEL)}
+                    className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-left text-[12.5px] transition-colors ${
+                      resolvedMeAuthor === ME_NONE_SENTINEL
+                        ? 'bg-sheet-2 font-medium text-ink'
+                        : 'text-ink-2 hover:bg-sheet-2/70 hover:text-ink'
+                    }`}
+                  >
+                    <span>Все слева</span>
+                    {resolvedMeAuthor === ME_NONE_SENTINEL && <Check size={14} className="text-accent" />}
+                  </button>
+                  {activeOverride != null && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMeAuthor(null)}
+                      className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[12px] text-ink-3 transition-colors hover:bg-sheet-2/70 hover:text-ink"
+                    >
+                      <RotateCcw size={12} />
+                      <span>Автоопределение</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             {openPanel === 'date' && (
               <div className="absolute top-11 right-0 z-30">
@@ -499,10 +725,13 @@ export function ArchiveScreen({
           expectedCount={activeChat.message_count}
           isMerged={activeChat.kind === 'group' || activeSources.length > 1}
           chatTitle={activeChat.title}
+          resolvedMeAuthor={resolvedMeAuthor}
+          customPlatforms={customPlatforms}
           initialJumpMsgId={activeJump?.msgId ?? null}
           initialJumpSeq={activeJump?.seq}
           highlightTerms={findTerms}
           currentFindMsgId={currentFindHit?.msg_id ?? null}
+          onTimelineContextDiscovered={handleTimelineContext}
           onToggleFavorite={(id, fav) => void handleToggleFav(id, fav)}
           onOpenLightbox={(entry) =>
             onOpenLightbox({
