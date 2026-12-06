@@ -24,6 +24,7 @@ import re
 import secrets
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -391,17 +392,24 @@ def _detect_primary_route_ip() -> str | None:
         sock.close()
 
 
-def _detect_hostname_ips() -> list[str]:
+def _detect_hostname_ips(timeout: float = 0.5) -> list[str]:
+    """Best-effort hostname resolution bounded by a short timeout (fallback only)."""
     ips: list[str] = []
-    try:
-        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
-    except OSError:
-        return ips
-    for info in infos:
-        ip = info[4][0]
-        if _is_valid_ipv4(ip) and ip not in ips:
-            ips.append(ip)
-    return ips
+
+    def _resolve() -> None:
+        try:
+            infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+        except OSError:
+            return
+        for info in infos:
+            ip = info[4][0]
+            if _is_valid_ipv4(ip) and ip not in ips:
+                ips.append(ip)
+
+    worker = threading.Thread(target=_resolve, name="chatbk-hostname-ip", daemon=True)
+    worker.start()
+    worker.join(timeout=timeout)
+    return list(ips)
 
 
 def _discover_os_interfaces() -> list[tuple[str, str, bool]]:
@@ -409,14 +417,24 @@ def _discover_os_interfaces() -> list[tuple[str, str, bool]]:
         out = _run_cmd_quiet(["ipconfig"], timeout=1.8)
         return _parse_ipconfig_output(out) if out else []
     if sys.platform == "darwin":
-        out = _run_cmd_quiet(["ifconfig"], timeout=1.8)
-        return _parse_ifconfig_output(out) if out else []
+        for cmd in (["/sbin/ifconfig"], ["ifconfig"]):
+            out = _run_cmd_quiet(cmd, timeout=1.8)
+            if out:
+                return _parse_ifconfig_output(out)
+        return []
     if sys.platform.startswith("linux"):
-        out = _run_cmd_quiet(["ip", "-4", "-o", "addr", "show"], timeout=1.8)
-        if out:
-            return _parse_ip_addr_output(out)
-        out_ifc = _run_cmd_quiet(["ifconfig"], timeout=1.8)
-        return _parse_ifconfig_output(out_ifc) if out_ifc else []
+        for cmd in (
+            ["ip", "-4", "-o", "addr", "show"],
+            ["/sbin/ip", "-4", "-o", "addr", "show"],
+        ):
+            out = _run_cmd_quiet(cmd, timeout=1.8)
+            if out:
+                return _parse_ip_addr_output(out)
+        for cmd in (["ifconfig"], ["/sbin/ifconfig"]):
+            out_ifc = _run_cmd_quiet(cmd, timeout=1.8)
+            if out_ifc:
+                return _parse_ifconfig_output(out_ifc)
+        return []
     return []
 
 
@@ -514,8 +532,10 @@ def classify_and_sort_lan_addresses(
 def list_lan_addresses() -> list[dict[str, Any]]:
     """Discover local IPv4 addresses cross-platform with ZERO outbound internet packets."""
     primary_ip = _detect_primary_route_ip()
-    hostname_ips = _detect_hostname_ips()
     os_entries = _discover_os_interfaces()
+    # Skip hostname DNS/mDNS resolution when local OS interface discovery or route
+    # inspection already succeeded (avoids ~35s resolver stalls on offline/macOS hosts).
+    hostname_ips = _detect_hostname_ips() if (not os_entries and not primary_ip) else []
     return classify_and_sort_lan_addresses(
         os_entries=os_entries,
         extra_ips=hostname_ips,
@@ -586,6 +606,13 @@ class _PhoneHTTPServer(ThreadingHTTPServer):
     ) -> None:
         self.manager = manager
         super().__init__(server_address, _PhoneRequestHandler)
+
+    def server_bind(self) -> None:
+        """Bind socket without HTTPServer's blocking socket.getfqdn() DNS lookup."""
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
 
 
 class _PhoneRequestHandler(BaseHTTPRequestHandler):

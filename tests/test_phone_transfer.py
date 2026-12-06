@@ -444,6 +444,33 @@ def test_list_lan_addresses_live_smoke() -> None:
         assert sum(1 for x in addrs if x["is_preferred"]) == 1
 
 
+def test_lan_discovery_and_phone_server_avoid_blocking_dns(
+    archive_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: LAN discovery and _PhoneHTTPServer bind must not trigger slow DNS/mDNS lookups."""
+    tmp_path, db, media_store = archive_env
+
+    def _forbid_dns(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("Blocking DNS lookup must not be called")
+
+    monkeypatch.setattr(pt, "_discover_os_interfaces", lambda: [("192.168.1.42", "en0", True)])
+    monkeypatch.setattr(pt, "_detect_primary_route_ip", lambda: "192.168.1.42")
+    monkeypatch.setattr(socket, "getaddrinfo", _forbid_dns)
+    monkeypatch.setattr(socket, "getfqdn", _forbid_dns)
+
+    addrs = pt.list_lan_addresses()
+    assert addrs and addrs[0]["ip"] == "192.168.1.42"
+
+    mgr = pt.PhoneTransferManager(db, media_store, temp_root=tmp_path / ".tmp_phone")
+    try:
+        st = mgr.start(ip="127.0.0.1", ttl_seconds=60)
+        assert st["active"] is True
+        assert isinstance(st["port"], int) and st["port"] > 0
+    finally:
+        mgr.stop()
+
+
 # =============================================================================
 # 3. End-to-End PhoneTransferManager Tests
 # =============================================================================

@@ -14,6 +14,7 @@ import mimetypes
 import os
 import re
 import shutil
+import socketserver
 import sys
 import tempfile
 import threading
@@ -679,6 +680,13 @@ class _ChatBKHTTPServer(ThreadingHTTPServer):
     ) -> None:
         self.app_server = app_server
         super().__init__(server_address, _ChatBKRequestHandler)
+
+    def server_bind(self) -> None:
+        """Bind socket without HTTPServer's blocking socket.getfqdn() DNS lookup."""
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
 
 
 class _ChatBKRequestHandler(BaseHTTPRequestHandler):
@@ -1465,6 +1473,7 @@ class ChatBKServer:
         self.host = str(bound_host)
         self.port = int(bound_port)
         self._thread: threading.Thread | None = None
+        self._serving = False
         self._closed = False
 
     @property
@@ -1473,6 +1482,7 @@ class ChatBKServer:
 
     def start_background(self) -> str:
         if self._thread is None or not self._thread.is_alive():
+            self._serving = True
             self._thread = threading.Thread(
                 target=self.httpd.serve_forever,
                 kwargs={"poll_interval": 0.15},
@@ -1483,16 +1493,18 @@ class ChatBKServer:
         return self.url
 
     def serve_forever(self) -> None:
+        self._serving = True
         self.httpd.serve_forever(poll_interval=0.2)
 
     def shutdown(self) -> None:
         if self._closed:
             return
         self._closed = True
-        try:
-            self.httpd.shutdown()
-        except Exception:
-            pass
+        if self._serving:
+            try:
+                self.httpd.shutdown()
+            except Exception:
+                pass
         try:
             self.httpd.server_close()
         except Exception:

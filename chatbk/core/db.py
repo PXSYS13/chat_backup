@@ -1337,20 +1337,25 @@ class ArchiveDB:
 
             chat_ctx, aliases_by_group = self._load_chat_context_locked()
 
-            joins: list[str] = []
             conditions: list[str] = []
             params: list[Any] = []
 
             if fts_expr:
-                joins.append("JOIN messages_fts f ON f.rowid = m.id")
+                # CROSS JOIN forces SQLite's query planner to drive from the FTS5 virtual
+                # table first and probe messages by INTEGER PRIMARY KEY, preventing older
+                # SQLite planners from scanning idx_messages_chat_ts_id and evaluating
+                # FTS5 MATCH once per row.
+                from_sql = "FROM messages_fts f CROSS JOIN messages m ON m.id = f.rowid"
                 conditions.append("messages_fts MATCH ?")
                 params.append(fts_expr)
-            elif raw_query.strip():
-                # Punctuation/emoji-only query with no FTS tokens: fall back to substring scan.
-                needle = normalized_query.strip()
-                conditions.append("INSTR(norm_ru(m.text), ?) > 0")
-                params.append(needle)
-                match_terms = [needle]
+            else:
+                from_sql = "FROM messages m"
+                if raw_query.strip():
+                    # Punctuation/emoji-only query with no FTS tokens: fall back to substring scan.
+                    needle = normalized_query.strip()
+                    conditions.append("INSTR(norm_ru(m.text), ?) > 0")
+                    params.append(needle)
+                    match_terms = [needle]
 
             if scoped_chat_ids is not None:
                 placeholders = ",".join("?" for _ in scoped_chat_ids)
@@ -1420,7 +1425,6 @@ class ArchiveDB:
                     conditions.append(ft_cond[0])
                     params.extend(ft_cond[1])
 
-            from_sql = "FROM messages m " + " ".join(joins)
             where_sql = ("WHERE " + " AND ".join(conditions)) if conditions else ""
 
             total = int(

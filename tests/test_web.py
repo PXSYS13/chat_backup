@@ -125,6 +125,21 @@ def test_loopback_only_enforcement(tmp_path: Path) -> None:
         create_server(tmp_path, host="0.0.0.0", port=0)
 
 
+def test_create_server_avoids_blocking_getfqdn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: binding the local HTTP server must never stall on reverse-DNS socket.getfqdn."""
+
+    def _forbid_getfqdn(*_args: Any, **_kwargs: Any) -> str:
+        raise AssertionError("socket.getfqdn must not be called during server_bind")
+
+    monkeypatch.setattr(socket, "getfqdn", _forbid_getfqdn)
+    with create_server(tmp_path / "nodns", host="127.0.0.1", port=0) as srv:
+        assert srv.host == "127.0.0.1"
+        assert srv.port > 0
+
+
 def test_index_csp_russian_and_zero_external_refs(live_server: ChatBKServer) -> None:
     status, headers, raw = _http_request(f"{live_server.url}/")
     assert status == 200

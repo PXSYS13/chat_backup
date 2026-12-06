@@ -270,6 +270,61 @@ def test_fts5_russian_search_and_combined_filters(tmp_path: Path) -> None:
         assert combined["items"][0]["media"][0]["kind"] == "voice"
 
 
+def test_fts5_search_query_plan_drives_from_fts_first(tmp_path: Path) -> None:
+    """Regression: SQLite must drive FTS5 queries from messages_fts before probing messages."""
+    with ArchiveDB(tmp_path / "plan.db") as db:
+        cid = db.upsert_chat(
+            ChatInfo(source=Source.TELEGRAM.value, external_id="tg_plan", title="План")
+        )
+        hasher = DedupHasher()
+        msgs = [
+            _make_msg(
+                source=Source.TELEGRAM.value,
+                chat_id="tg_plan",
+                msg_id=str(i + 1),
+                ts=_dt(2026, 1, 1, 0, 0) + timedelta(seconds=i),
+                author="Иван",
+                text=f"Сообщение {i}" + (" редкий_ёжик" if i == 42 else ""),
+            )
+            for i in range(200)
+        ]
+        db.insert_messages_batch(cid, [(m, hasher.hash_message(m)) for m in msgs])
+
+        for run_analyze in (False, True):
+            if run_analyze:
+                db._conn.execute("ANALYZE")
+            traced_sql: list[str] = []
+            db._conn.set_trace_callback(traced_sql.append)
+            try:
+                res = db.search_messages(query="редкий_ежик", target_id=f"c:{cid}")
+            finally:
+                db._conn.set_trace_callback(None)
+
+            assert res["total"] == 1
+            fts_queries = [s for s in traced_sql if "messages_fts MATCH" in s]
+            assert len(fts_queries) == 2, f"Expected COUNT + SELECT FTS queries, got: {fts_queries}"
+
+            for sql in fts_queries:
+                plan = [
+                    row["detail"]
+                    for row in db._conn.execute(f"EXPLAIN QUERY PLAN {sql}").fetchall()
+                ]
+                assert len(plan) >= 2, f"Unexpected plan for {sql}: {plan}"
+                assert "VIRTUAL TABLE INDEX" in plan[0] and (
+                    "SCAN f " in plan[0] or "SCAN TABLE f " in plan[0]
+                ), (
+                    f"FTS5 must drive the outer loop (analyze={run_analyze}): {plan}"
+                )
+                assert "INTEGER PRIMARY KEY" in plan[1] and (
+                    "SEARCH m " in plan[1] or "SEARCH TABLE m " in plan[1]
+                ), (
+                    f"messages must be probed by PRIMARY KEY (analyze={run_analyze}): {plan}"
+                )
+                assert not any("idx_messages_chat_ts_id" in step for step in plan), (
+                    f"Query must not scan idx_messages_chat_ts_id (analyze={run_analyze}): {plan}"
+                )
+
+
 # ---------------------------------------------------------------------------
 # 2. Deduplication & re-import behavior (including identical messages in 1 min)
 # ---------------------------------------------------------------------------
@@ -404,9 +459,11 @@ def test_media_store_dedup_cyrillic_and_traversal(tmp_path: Path) -> None:
 
 def test_safe_fs_path_and_long_paths_on_windows(tmp_path: Path) -> None:
     deep = tmp_path
-    for idx in range(10):
+    # 6 Cyrillic segments exceed Windows MAX_PATH (260 chars) while staying
+    # below macOS PATH_MAX (1024 UTF-8 bytes) including the stored media filename.
+    for idx in range(6):
         deep = deep / f"Очень_длинная_папка_кириллица_{idx:02d}_пробелы_и_ёлка"
-    assert len(os.path.abspath(str(deep))) >= 240
+    assert len(os.path.abspath(str(deep))) >= 260
 
     safe_dir = safe_fs_path(deep)
     if os.name == "nt":
