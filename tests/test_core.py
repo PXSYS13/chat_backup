@@ -30,6 +30,7 @@ from chatbk.core.models import (
     Source,
     TextEntity,
 )
+from chatbk.core.stats import compute_chat_stats
 from chatbk.parsers.base import BaseParser, ExportFormatError, ParserRegistry, ParseSession
 
 
@@ -922,3 +923,609 @@ def test_performance_50k_messages_insert_pagination_jump_and_search(tmp_path: Pa
         iter_elapsed = time.perf_counter() - t_iter
         assert count == total_msgs
         assert iter_elapsed < 10.0, f"iter_all_messages too slow: {iter_elapsed:.2f}s"
+
+
+# ---------------------------------------------------------------------------
+# 7. Favorites, Chat Timeline (DateJump), Media Gallery, Home Overview & All-Archive Stats
+# ---------------------------------------------------------------------------
+
+
+def test_favorites_crud_merged_aliases_and_get_messages(tmp_path: Path) -> None:
+    db_path = tmp_path / "favs.db"
+    # Verify safe migration when reopening a legacy DB without the favorites table.
+    with ArchiveDB(db_path) as db:
+        db._conn.execute("DROP TABLE favorites")
+        db._conn.commit()
+
+    with ArchiveDB(db_path) as db:
+        wa_cid = db.upsert_chat(ChatInfo(source="whatsapp", external_id="wa_1", title="Алёна WA"))
+        tg_cid = db.upsert_chat(ChatInfo(source="telegram", external_id="tg_1", title="Алёна TG"))
+        solo_cid = db.upsert_chat(ChatInfo(source="telegram", external_id="tg_2", title="Заметки"))
+
+        h_wa = DedupHasher()
+        wa_msg = _make_msg(
+            source="whatsapp",
+            chat_id="wa_1",
+            msg_id="wa_m1",
+            ts=_dt(2025, 5, 10, 10, 0),
+            author="Алёна Моб",
+            text="Запиши рецепт пирога!",
+        )
+        db.insert_messages_batch(wa_cid, [(wa_msg, h_wa.hash_message(wa_msg))])
+
+        h_tg = DedupHasher()
+        tg_msg = _make_msg(
+            source="telegram",
+            chat_id="tg_1",
+            msg_id="tg_m1",
+            ts=_dt(2025, 5, 10, 11, 0),
+            author="@alena_tg",
+            text="И вот фото к рецепту",
+            msg_type=MessageType.MEDIA,
+            media=[MediaItem(kind="photo", filename="pie.jpg", stored_relpath="ab/pie.jpg")],
+        )
+        db.insert_messages_batch(tg_cid, [(tg_msg, h_tg.hash_message(tg_msg))])
+
+        h_solo = DedupHasher()
+        solo_msg = _make_msg(
+            source="telegram",
+            chat_id="tg_2",
+            msg_id="s_m1",
+            ts=_dt(2025, 6, 1, 9, 0),
+            author="Дава",
+            text="Пароль от домофона 4242",
+        )
+        db.insert_messages_batch(solo_cid, [(solo_msg, h_solo.hash_message(solo_msg))])
+
+        gid = merge_chats(
+            db,
+            chat_ids=[wa_cid, tg_cid],
+            title="Алёна (объединённый)",
+            author_mapping=[
+                {"source": "whatsapp", "original_author": "Алёна Моб", "canonical_author": "Алёна"},
+                {"source": "telegram", "original_author": "@alena_tg", "canonical_author": "Алёна"},
+            ],
+        )
+        group_tid = f"g:{gid}"
+        solo_tid = f"c:{solo_cid}"
+
+        # Non-existent or invalid message IDs fail safely.
+        assert db.add_favorite(999_999) is False
+        assert db.add_favorite(0) is False
+        assert db.add_favorite(-1) is False
+        assert db.remove_favorite(999_999) is False
+
+        group_page = db.get_messages(group_tid, offset=0, limit=10)
+        assert all(m["is_favorite"] is False for m in group_page["messages"])
+        wa_db_id = group_page["messages"][0]["id"]
+        tg_db_id = group_page["messages"][1]["id"]
+        solo_db_id = db.get_messages(solo_tid, offset=0, limit=10)["messages"][0]["id"]
+
+        assert db.add_favorite(wa_db_id, note="Рецепт") is True
+        assert db.add_favorite(solo_db_id, note="Домофон") is True
+        # Updating note on an existing favorite succeeds.
+        assert db.add_favorite(wa_db_id, note="Рецепт яблочного пирога") is True
+
+        # get_messages exposes accurate is_favorite flags.
+        refreshed = db.get_messages(group_tid, offset=0, limit=10)
+        fav_by_id = {m["id"]: m["is_favorite"] for m in refreshed["messages"]}
+        assert fav_by_id == {wa_db_id: True, tg_db_id: False}
+
+        # list_favorites resolves merged target_id, group title, and canonical author.
+        favs = db.list_favorites(offset=0, limit=10)
+        assert favs["total"] == 2
+        assert favs["offset"] == 0
+        assert favs["limit"] == 10
+        assert len(favs["items"]) == 2
+        by_mid = {item["msg_id"]: item for item in favs["items"]}
+
+        merged_fav = by_mid[wa_db_id]
+        assert merged_fav["target_id"] == group_tid
+        assert merged_fav["chat_title"] == "Алёна (объединённый)"
+        assert merged_fav["source"] == "whatsapp"
+        assert merged_fav["author"] == "Алёна"
+        assert merged_fav["note"] == "Рецепт яблочного пирога"
+        assert merged_fav["saved_at"]
+        assert isinstance(merged_fav["entities"], list)
+        assert isinstance(merged_fav["media"], list)
+
+        solo_fav = by_mid[solo_db_id]
+        assert solo_fav["target_id"] == solo_tid
+        assert solo_fav["chat_title"] == "Заметки"
+        assert solo_fav["author"] == "Дава"
+        assert solo_fav["note"] == "Домофон"
+
+        # Pagination works cleanly.
+        page_1 = db.list_favorites(offset=0, limit=1)
+        page_2 = db.list_favorites(offset=1, limit=1)
+        assert page_1["total"] == 2
+        assert len(page_1["items"]) == 1
+        assert len(page_2["items"]) == 1
+        assert page_1["items"][0]["msg_id"] != page_2["items"][0]["msg_id"]
+
+        # Remove favorite updates both list_favorites and get_messages.
+        assert db.remove_favorite(wa_db_id) is True
+        assert db.remove_favorite(wa_db_id) is False
+        assert db.list_favorites()["total"] == 1
+        refreshed_after = db.get_messages(group_tid, offset=0, limit=10)
+        assert all(m["is_favorite"] is False for m in refreshed_after["messages"])
+
+
+def test_chat_timeline_years_months_and_around_jump(tmp_path: Path) -> None:
+    with ArchiveDB(tmp_path / "timeline.db") as db:
+        cid1 = db.upsert_chat(ChatInfo(source="telegram", external_id="t1", title="Семья TG"))
+        cid2 = db.upsert_chat(ChatInfo(source="whatsapp", external_id="w1", title="Семья WA"))
+
+        # Insert newer TG messages first, then older WA messages (higher DB id, earlier timestamp!).
+        h1 = DedupHasher()
+        tg_msgs = [
+            _make_msg(source="telegram", chat_id="t1", msg_id="1", ts=_dt(2025, 3, 15, 10, 0), text="Март 15"),
+            _make_msg(source="telegram", chat_id="t1", msg_id="2", ts=_dt(2026, 1, 5, 12, 0), text="Январь 2026"),
+            _make_msg(source="telegram", chat_id="t1", msg_id="3", ts=_dt(2026, 6, 10, 12, 0), text="Июнь 2026"),
+        ]
+        db.insert_messages_batch(cid1, [(m, h1.hash_message(m)) for m in tg_msgs])
+
+        h2 = DedupHasher()
+        wa_msgs = [
+            _make_msg(source="whatsapp", chat_id="w1", msg_id="1", ts=_dt(2025, 3, 2, 8, 0), text="Самый ранний март"),
+            _make_msg(source="whatsapp", chat_id="w1", msg_id="2", ts=_dt(2024, 11, 20, 18, 0), text="Ноябрь 2024"),
+        ]
+        db.insert_messages_batch(cid2, [(m, h2.hash_message(m)) for m in wa_msgs])
+
+        gid = merge_chats(db, chat_ids=[cid1, cid2], title="Семья")
+        group_tid = f"g:{gid}"
+
+        tl = db.get_chat_timeline(group_tid)
+        assert tl["target_id"] == group_tid
+        assert [y["year"] for y in tl["years"]] == [2026, 2025, 2024]
+        assert [y["count"] for y in tl["years"]] == [2, 2, 1]
+
+        y2026 = tl["years"][0]
+        assert [m["month"] for m in y2026["months"]] == [1, 6]
+        assert [m["count"] for m in y2026["months"]] == [1, 1]
+
+        # In March 2025, WA msg (March 2, higher DB id) must be first_msg_id over TG msg (March 15).
+        y2025 = tl["years"][1]
+        assert len(y2025["months"]) == 1
+        mar_entry = y2025["months"][0]
+        assert mar_entry["month"] == 3
+        assert mar_entry["count"] == 2
+        jumped = db.get_messages(group_tid, limit=10, around_msg_id=mar_entry["first_msg_id"])
+        assert jumped["highlight_index"] is not None
+        assert jumped["messages"][jumped["highlight_index"]]["text"] == "Самый ранний март"
+
+        # Unknown target returns empty years; "all" returns full archive timeline.
+        assert db.get_chat_timeline("c:99999") == {"target_id": "c:99999", "years": []}
+        assert [y["year"] for y in db.get_chat_timeline("all")["years"]] == [2026, 2025, 2024]
+
+
+def test_media_gallery_filters_missing_skip_and_counts(tmp_path: Path) -> None:
+    with ArchiveDB(tmp_path / "gallery.db") as db:
+        c1 = db.upsert_chat(ChatInfo(source="telegram", external_id="g_tg", title="Путешествия"))
+        c2 = db.upsert_chat(ChatInfo(source="whatsapp", external_id="g_wa", title="Работа"))
+
+        h1 = DedupHasher()
+        msgs_c1 = [
+            _make_msg(
+                source="telegram",
+                chat_id="g_tg",
+                msg_id="1",
+                ts=_dt(2025, 4, 1, 10, 0),
+                author="Алёна",
+                text="Закат в горах",
+                msg_type=MessageType.MEDIA,
+                media=[
+                    MediaItem(
+                        kind="photo",
+                        filename="sunset.jpg",
+                        stored_relpath="11/sunset.jpg",
+                        mime_type="image/jpeg",
+                        width=1920,
+                        height=1080,
+                        size_bytes=512_000,
+                    ),
+                    MediaItem(
+                        kind="photo",
+                        filename="missing.jpg",
+                        stored_relpath="11/missing.jpg",
+                        missing=True,
+                    ),
+                    MediaItem(
+                        kind="photo",
+                        filename="no_path.jpg",
+                        stored_relpath=None,
+                    ),
+                ],
+            ),
+            _make_msg(
+                source="telegram",
+                chat_id="g_tg",
+                msg_id="2",
+                ts=_dt(2025, 4, 2, 12, 0),
+                author="Дава",
+                text="Видео с водопада",
+                msg_type=MessageType.MEDIA,
+                media=[
+                    MediaItem(
+                        kind="video",
+                        filename="falls.mp4",
+                        stored_relpath="22/falls.mp4",
+                        mime_type="video/mp4",
+                        duration_sec=18.5,
+                        width=1280,
+                        height=720,
+                        size_bytes=4_200_000,
+                    )
+                ],
+            ),
+            _make_msg(
+                source="telegram",
+                chat_id="g_tg",
+                msg_id="3",
+                ts=_dt(2025, 4, 3, 14, 0),
+                author="Алёна",
+                text="",
+                msg_type=MessageType.MEDIA,
+                media=[
+                    MediaItem(
+                        kind="round_video",
+                        filename="circle.mp4",
+                        stored_relpath="33/circle.mp4",
+                        mime_type="video/mp4",
+                        duration_sec=9.0,
+                    ),
+                    MediaItem(
+                        kind="voice",
+                        filename="voice.ogg",
+                        stored_relpath="44/voice.ogg",
+                        mime_type="audio/ogg",
+                        duration_sec=14.2,
+                    ),
+                ],
+            ),
+            _make_msg(
+                source="telegram",
+                chat_id="g_tg",
+                msg_id="4",
+                ts=_dt(2025, 4, 4, 15, 0),
+                author="Дава",
+                text="Музыка и стикер",
+                msg_type=MessageType.MEDIA,
+                media=[
+                    MediaItem(kind="audio", filename="track.mp3", stored_relpath="55/track.mp3"),
+                    MediaItem(kind="sticker", filename="hi.webp", stored_relpath="66/hi.webp"),
+                ],
+            ),
+        ]
+        db.insert_messages_batch(c1, [(m, h1.hash_message(m)) for m in msgs_c1])
+
+        h2 = DedupHasher()
+        msgs_c2 = [
+            _make_msg(
+                source="whatsapp",
+                chat_id="g_wa",
+                msg_id="1",
+                ts=_dt(2025, 4, 5, 9, 0),
+                author="Олег",
+                text="Договор PDF",
+                msg_type=MessageType.MEDIA,
+                media=[
+                    MediaItem(
+                        kind="document",
+                        filename="contract.pdf",
+                        stored_relpath="77/contract.pdf",
+                        mime_type="application/pdf",
+                        size_bytes=88_000,
+                    )
+                ],
+            ),
+        ]
+        db.insert_messages_batch(c2, [(m, h2.hash_message(m)) for m in msgs_c2])
+
+        all_res = db.get_media_gallery()
+        assert all_res["total"] == 7
+        assert all_res["counts"] == {
+            "all": 7,
+            "photo": 1,
+            "video": 1,
+            "voice": 1,
+            "round_video": 1,
+            "document": 1,
+        }
+        # Newest first: contract.pdf (Apr 5) must be first, sunset.jpg (Apr 1) last.
+        assert all_res["items"][0]["filename"] == "contract.pdf"
+        assert all_res["items"][0]["url"] == "/media/77/contract.pdf"
+        assert all_res["items"][0]["caption"] == "Договор PDF"
+        assert all_res["items"][0]["target_id"] == f"c:{c2}"
+        assert all_res["items"][-1]["filename"] == "sunset.jpg"
+        assert all_res["items"][-1]["width"] == 1920
+        assert all_res["items"][-1]["height"] == 1080
+
+        # Filter by kind.
+        photos = db.get_media_gallery(kind="photo")
+        assert photos["total"] == 1
+        assert photos["counts"]["all"] == 7
+        assert photos["items"][0]["kind"] == "photo"
+
+        rounds = db.get_media_gallery(kind="round_video")
+        assert rounds["total"] == 1
+        assert rounds["items"][0]["filename"] == "circle.mp4"
+
+        audios = db.get_media_gallery(kind="audio")
+        assert audios["total"] == 1
+        assert audios["items"][0]["filename"] == "track.mp3"
+
+        stickers = db.get_media_gallery(kind="sticker")
+        assert stickers["total"] == 1
+        assert stickers["items"][0]["filename"] == "hi.webp"
+
+        # Filter by chat target_id + pagination.
+        c2_gallery = db.get_media_gallery(target_id=f"c:{c2}")
+        assert c2_gallery["total"] == 1
+        assert c2_gallery["counts"]["document"] == 1
+        assert c2_gallery["counts"]["photo"] == 0
+
+        paged = db.get_media_gallery(offset=2, limit=2)
+        assert paged["total"] == 7
+        assert len(paged["items"]) == 2
+        assert paged["items"][0]["stored_relpath"] == all_res["items"][2]["stored_relpath"]
+
+
+def test_home_overview_same_day_memories_fallback_stale_wa_and_summary(tmp_path: Path) -> None:
+    today = _dt(2026, 12, 6, 12, 0, 0)  # Воскресенье, 6 декабря 2026
+
+    # 1. Empty archive baseline.
+    empty_dir = tmp_path / "empty_archive"
+    with ArchiveDB(empty_dir / "archive.db") as empty_db:
+        empty_home = empty_db.get_home_overview(data_dir=empty_dir, today_utc=today)
+        assert empty_home["today_label"] == "Воскресенье, 6 декабря 2026"
+        assert empty_home["memories"] == []
+        assert empty_home["other_years"] == []
+        assert empty_home["stale_whatsapp"] == []
+        assert empty_home["recent_chats"] == []
+        assert empty_home["summary"]["messages_count"] == 0
+        assert empty_home["summary"]["first_timestamp_iso"] is None
+        assert empty_home["summary"]["last_import_iso"] is None
+        assert empty_home["summary"]["disk_bytes"] > 0
+
+    # 2. Fallback highlights when no exact same-day multi-year matches exist.
+    fb_dir = tmp_path / "fallback_archive"
+    with ArchiveDB(fb_dir / "archive.db") as fb_db:
+        cid = fb_db.upsert_chat(ChatInfo(source="telegram", external_id="fb_1", title="Мама"))
+        h = DedupHasher()
+        fb_msgs = [
+            _make_msg(
+                source="telegram",
+                chat_id="fb_1",
+                msg_id="1",
+                ts=_dt(2026, 5, 10, 9, 0),
+                author="Мама",
+                text="Обычное короткое сообщение",
+            ),
+            _make_msg(
+                source="telegram",
+                chat_id="fb_1",
+                msg_id="2",
+                ts=_dt(2026, 5, 12, 18, 30),
+                author="Мама",
+                text="Смотри, какие пионы расцвели на даче!",
+                msg_type=MessageType.MEDIA,
+                media=[MediaItem(kind="photo", filename="peonies.jpg", stored_relpath="aa/peonies.jpg")],
+            ),
+        ]
+        fb_db.insert_messages_batch(cid, [(m, h.hash_message(m)) for m in fb_msgs])
+        fb_home = fb_db.get_home_overview(data_dir=fb_dir, today_utc=today)
+        assert len(fb_home["memories"]) >= 1
+        assert fb_home["memories"][0]["ago_label"] == "Из архива"
+        assert fb_home["memories"][0]["photo_url"] == "/media/aa/peonies.jpg"
+        assert "пионы" in fb_home["memories"][0]["text"]
+
+    # 3. Full multi-year same-day memories, favorites flag, stale WhatsApp chats & summary.
+    full_dir = tmp_path / "full_archive"
+    with ArchiveDB(full_dir / "archive.db") as db:
+        tg_mom = db.upsert_chat(ChatInfo(source="telegram", external_id="mom_tg", title="Мама"))
+        wa_fresh = db.upsert_chat(ChatInfo(source="whatsapp", external_id="wa_fresh", title="Свежий WA"))
+        wa_stale_65 = db.upsert_chat(ChatInfo(source="whatsapp", external_id="wa_65", title="Дача WA"))
+        wa_stale_150 = db.upsert_chat(ChatInfo(source="whatsapp", external_id="wa_150", title="Семья WA"))
+        wa_stale_400 = db.upsert_chat(ChatInfo(source="whatsapp", external_id="wa_400", title="Старый WA"))
+        wa_stale_80 = db.upsert_chat(ChatInfo(source="whatsapp", external_id="wa_80", title="Четвёртый WA"))
+        tg_old = db.upsert_chat(ChatInfo(source="telegram", external_id="tg_old", title="Старый TG"))
+
+        h_mom = DedupHasher()
+        mom_msgs = [
+            _make_msg(
+                source="telegram",
+                chat_id="mom_tg",
+                msg_id="1",
+                ts=_dt(2021, 12, 6, 15, 0),
+                author="Мама",
+                text="Первый снег в декабре 2021!",
+            ),
+            _make_msg(
+                source="telegram",
+                chat_id="mom_tg",
+                msg_id="2",
+                ts=_dt(2023, 12, 6, 16, 30),
+                author="Мама",
+                text="Испекли пирог всей семьёй",
+            ),
+            _make_msg(
+                source="telegram",
+                chat_id="mom_tg",
+                msg_id="3",
+                ts=_dt(2025, 12, 6, 8, 12),
+                author="Мама",
+                text="Зимний сад в инее, красота!",
+                msg_type=MessageType.MEDIA,
+                media=[MediaItem(kind="photo", filename="frost.jpg", stored_relpath="bb/frost.jpg")],
+            ),
+            _make_msg(
+                source="telegram",
+                chat_id="mom_tg",
+                msg_id="4",
+                ts=_dt(2026, 12, 6, 10, 0),
+                author="Дава",
+                text="Сегодняшнее сообщение (не прошлогоднее)",
+            ),
+        ]
+        db.insert_messages_batch(tg_mom, [(m, h_mom.hash_message(m)) for m in mom_msgs])
+
+        for cid, src, ext, days_back in [
+            (wa_fresh, "whatsapp", "wa_fresh", 10),
+            (wa_stale_65, "whatsapp", "wa_65", 65),
+            (wa_stale_80, "whatsapp", "wa_80", 80),
+            (wa_stale_150, "whatsapp", "wa_150", 150),
+            (wa_stale_400, "whatsapp", "wa_400", 400),
+            (tg_old, "telegram", "tg_old", 250),
+        ]:
+            h_tmp = DedupHasher()
+            msg = _make_msg(
+                source=src,
+                chat_id=ext,
+                msg_id="1",
+                ts=today - timedelta(days=days_back),
+                author="Контакт",
+                text=f"Сообщение {days_back} дней назад",
+            )
+            db.insert_messages_batch(cid, [(msg, h_tmp.hash_message(msg))])
+
+        # Mark the 2025 memory as favorite and record an import.
+        mom_page = db.get_messages(f"c:{tg_mom}", offset=0, limit=10)
+        msg_2025_id = next(m["id"] for m in mom_page["messages"] if "Зимний сад" in m["text"])
+        assert db.add_favorite(msg_2025_id) is True
+        db.record_import("telegram", "mom.json", 1, 4, 0, 1)
+
+        home = db.get_home_overview(data_dir=full_dir, today_utc=today)
+        assert home["today_label"] == "Воскресенье, 6 декабря 2026"
+
+        # Exact same-day multi-year matches (2025, 2023, 2021) — excludes 2026!
+        assert [m["ago_label"] for m in home["memories"]] == [
+            "Год назад",
+            "3 года назад",
+            "5 лет назад",
+        ]
+        assert home["memories"][0]["msg_id"] == msg_2025_id
+        assert home["memories"][0]["photo_url"] == "/media/bb/frost.jpg"
+        assert home["memories"][0]["is_favorite"] is True
+        assert home["memories"][0]["date_label"] == "6 декабря 2025, 08:12"
+        assert home["memories"][1]["is_favorite"] is False
+
+        # Other years: distinct years, up to 5.
+        oy_years = [o["year"] for o in home["other_years"]]
+        assert len(oy_years) == len(set(oy_years))
+        assert 2025 in oy_years and 2023 in oy_years and 2021 in oy_years
+        assert all(
+            {"year", "msg_id", "target_id", "chat_title", "text", "count"} <= set(o.keys())
+            for o in home["other_years"]
+        )
+
+        # Stale WhatsApp: top 3 stalest > 60 days, excludes fresh WA & old Telegram!
+        assert [s["title"] for s in home["stale_whatsapp"]] == [
+            "Старый WA",
+            "Семья WA",
+            "Четвёртый WA",
+        ]
+        assert [s["days_ago"] for s in home["stale_whatsapp"]] == [400, 150, 80]
+        assert all(s["label"] and s["last_timestamp_iso"] for s in home["stale_whatsapp"])
+
+        # Recent chats capped at 4.
+        assert len(home["recent_chats"]) == 4
+
+        # Summary accuracy and safe missing data_dir handling.
+        summary = home["summary"]
+        assert summary["chats_count"] == 7
+        assert summary["messages_count"] == 10
+        assert summary["media_count"] == 1
+        assert summary["favorites_count"] == 1
+        assert summary["first_timestamp_iso"] is not None
+        assert summary["first_timestamp_iso"].startswith("2021-12-06")
+        assert summary["last_import_iso"] is not None
+        assert summary["disk_bytes"] > 0
+
+        missing_dir_home = db.get_home_overview(
+            data_dir=tmp_path / "does_not_exist_xyz", today_utc=today
+        )
+        assert missing_dir_home["summary"]["disk_bytes"] == 0
+
+
+def test_compute_chat_stats_all_archive(tmp_path: Path) -> None:
+    with ArchiveDB(tmp_path / "stats_all.db") as db:
+        empty_stats = compute_chat_stats(db, "all")
+        assert empty_stats["total_messages"] == 0
+        assert empty_stats["first_date"] is None
+        assert empty_stats["svg"]["authors"].startswith("<svg")
+
+        wa_cid = db.upsert_chat(ChatInfo(source="whatsapp", external_id="s_wa", title="Алёна WA"))
+        tg_cid = db.upsert_chat(ChatInfo(source="telegram", external_id="s_tg", title="Алёна TG"))
+        solo_cid = db.upsert_chat(ChatInfo(source="telegram", external_id="s_solo", title="Коллега"))
+
+        for cid, msgs in [
+            (
+                wa_cid,
+                [
+                    _make_msg(
+                        source="whatsapp",
+                        chat_id="s_wa",
+                        msg_id="1",
+                        ts=_dt(2025, 1, 10, 9, 0),
+                        author="Алёна Моб",
+                        text="Поехали путешествовать в горы!",
+                        msg_type=MessageType.MEDIA,
+                        media=[MediaItem(kind="photo", filename="a.jpg", stored_relpath="aa/a.jpg")],
+                    ),
+                ],
+            ),
+            (
+                tg_cid,
+                [
+                    _make_msg(
+                        source="telegram",
+                        chat_id="s_tg",
+                        msg_id="1",
+                        ts=_dt(2025, 2, 15, 14, 0),
+                        author="@alena_tg",
+                        text="Путешествовать зимой супер!",
+                    ),
+                ],
+            ),
+            (
+                solo_cid,
+                [
+                    _make_msg(
+                        source="telegram",
+                        chat_id="s_solo",
+                        msg_id="1",
+                        ts=_dt(2026, 3, 20, 20, 0),
+                        author="Олег",
+                        text="Отправляю видео презентации",
+                        msg_type=MessageType.MEDIA,
+                        media=[MediaItem(kind="video", filename="v.mp4", stored_relpath="bb/v.mp4")],
+                    ),
+                ],
+            ),
+        ]:
+            h = DedupHasher()
+            db.insert_messages_batch(cid, [(m, h.hash_message(m)) for m in msgs])
+
+        merge_chats(
+            db,
+            chat_ids=[wa_cid, tg_cid],
+            title="Алёна",
+            author_mapping=[
+                {"source": "whatsapp", "original_author": "Алёна Моб", "canonical_author": "Алёна"},
+                {"source": "telegram", "original_author": "@alena_tg", "canonical_author": "Алёна"},
+            ],
+        )
+
+        stats_all = compute_chat_stats(db, "all")
+        assert stats_all["total_messages"] == 3
+        assert stats_all["first_date"] == "2025-01-10"
+        assert stats_all["last_date"] == "2026-03-20"
+        authors_map = {a["author"]: a["count"] for a in stats_all["by_author"]}
+        assert authors_map == {"Алёна": 2, "Олег": 1}
+        assert stats_all["by_media_kind"] == {"photo": 1, "video": 1}
+        top_words_map = {w["word"]: w["count"] for w in stats_all["top_words"]}
+        assert top_words_map["путешествовать"] == 2
+        assert stats_all["svg"]["authors"].startswith("<svg")
+        assert stats_all["svg"]["daily"].startswith("<svg")
+        assert stats_all["svg"]["hourly"].startswith("<svg")

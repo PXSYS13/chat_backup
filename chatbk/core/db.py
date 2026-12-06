@@ -42,6 +42,40 @@ _MSG_TYPE_LABELS: dict[str, str] = {
     "media": "[Медиа]",
 }
 
+_RU_WEEKDAYS: tuple[str, ...] = (
+    "Понедельник",
+    "Вторник",
+    "Среда",
+    "Четверг",
+    "Пятница",
+    "Суббота",
+    "Воскресенье",
+)
+
+_RU_MONTHS_GEN: tuple[str, ...] = (
+    "",
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+)
+
+_GALLERY_COUNT_KINDS: tuple[str, ...] = (
+    "photo",
+    "video",
+    "voice",
+    "round_video",
+    "document",
+)
+
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS merged_groups (
     id INTEGER PRIMARY KEY,
@@ -113,8 +147,16 @@ CREATE TABLE IF NOT EXISTS imports (
     warnings_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS favorites (
+    msg_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_messages_chat_ts_id
     ON messages(chat_id, timestamp_utc, id);
+CREATE INDEX IF NOT EXISTS idx_messages_ts_id
+    ON messages(timestamp_utc, id);
 CREATE INDEX IF NOT EXISTS idx_messages_chat_ext_id
     ON messages(chat_id, ext_msg_id);
 CREATE INDEX IF NOT EXISTS idx_messages_chat_author
@@ -123,6 +165,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_chat_type
     ON messages(chat_id, msg_type);
 CREATE INDEX IF NOT EXISTS idx_chats_merged_group
     ON chats(merged_group_id);
+CREATE INDEX IF NOT EXISTS idx_favorites_created_at
+    ON favorites(created_at DESC);
 """
 
 _INSERT_MSG_SQL = """
@@ -163,6 +207,113 @@ def _to_utc_iso(dt: datetime) -> str:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc).isoformat()
     return dt.astimezone(timezone.utc).isoformat()
+
+
+def _ensure_utc_dt(dt: datetime | None) -> datetime:
+    if dt is None:
+        return datetime.now(timezone.utc)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _ru_plural(n: int, form1: str, form2: str, form5: str) -> str:
+    n_abs = abs(int(n))
+    mod100 = n_abs % 100
+    mod10 = n_abs % 10
+    if 11 <= mod100 <= 14:
+        return form5
+    if mod10 == 1:
+        return form1
+    if 2 <= mod10 <= 4:
+        return form2
+    return form5
+
+
+def _format_ru_today_label(dt: datetime) -> str:
+    return f"{_RU_WEEKDAYS[dt.weekday()]}, {dt.day} {_RU_MONTHS_GEN[dt.month]} {dt.year}"
+
+
+def _format_ru_memory_date(dt: datetime) -> str:
+    return f"{dt.day} {_RU_MONTHS_GEN[dt.month]} {dt.year}, {dt.hour:02d}:{dt.minute:02d}"
+
+
+def _format_ru_years_ago(years_diff: int) -> str:
+    if years_diff <= 1:
+        return "Год назад"
+    return f"{years_diff} {_ru_plural(years_diff, 'год', 'года', 'лет')} назад"
+
+
+def _format_ru_stale_duration(days_ago: int) -> str:
+    if days_ago >= 365:
+        years = max(1, days_ago // 365)
+        return f"{years} {_ru_plural(years, 'год', 'года', 'лет')}"
+    months = min(11, max(2, round(days_ago / 30)))
+    return f"{months} {_ru_plural(months, 'месяц', 'месяца', 'месяцев')}"
+
+
+def _safe_dir_size_bytes(root: Path | None) -> int:
+    if root is None:
+        return 0
+    total = 0
+    stack: list[Path] = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(safe_fs_path(current)) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def _first_valid_photo_url(media_list: Sequence[Any]) -> str | None:
+    for item in media_list:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or "").strip().lower()
+        if kind != "photo":
+            continue
+        if bool(item.get("missing")):
+            continue
+        rel = str(item.get("stored_relpath") or "").strip().lstrip("/")
+        if rel:
+            return f"/media/{rel}"
+    return None
+
+
+def _memory_quality_score(
+    text: str,
+    photo_url: str | None,
+    timestamp_utc: int,
+) -> tuple[int, int, int]:
+    cleaned = _WS_RE.sub(" ", (text or "").strip())
+    text_len = len(cleaned)
+    has_photo = photo_url is not None
+    if has_photo and text_len >= 8:
+        tier = 4
+    elif has_photo and text_len > 0:
+        tier = 3
+    elif has_photo:
+        tier = 2
+    elif text_len >= 12:
+        tier = 1
+    elif text_len > 0:
+        tier = 0
+    else:
+        tier = -1
+    # Prefer informative captions/messages up to ~220 chars, then newer timestamps.
+    text_score = min(text_len, 220)
+    return (tier, text_score, int(timestamp_utc))
 
 
 def _has_link(msg: Message) -> int:
@@ -1067,12 +1218,28 @@ class ArchiveDB:
                     }
         return previews
 
+    def _fetch_favorite_ids_locked(self, msg_ids: Sequence[int]) -> set[int]:
+        if not msg_ids:
+            return set()
+        found: set[int] = set()
+        for idx in range(0, len(msg_ids), 900):
+            chunk = list(msg_ids[idx : idx + 900])
+            placeholders = ",".join("?" for _ in chunk)
+            for frow in self._conn.execute(
+                f"SELECT msg_id FROM favorites WHERE msg_id IN ({placeholders})",
+                chunk,
+            ):
+                found.add(int(frow[0]))
+        return found
+
     @staticmethod
     def _row_to_message_dict(
         row: sqlite3.Row,
         aliases: dict[tuple[str, str], str],
         reply_previews: dict[tuple[int, str], dict[str, Any]],
+        favorite_ids: set[int] | None = None,
     ) -> dict[str, Any]:
+        msg_id = int(row["id"])
         source = row["source"]
         original_author = row["author"]
         resolved_author = aliases.get((source, original_author), original_author)
@@ -1083,7 +1250,7 @@ class ArchiveDB:
             else None
         )
         return {
-            "id": int(row["id"]),
+            "id": msg_id,
             "chat_id": int(row["chat_id"]),
             "source": source,
             "ext_msg_id": row["ext_msg_id"],
@@ -1103,6 +1270,7 @@ class ArchiveDB:
             "edited": row["edited_iso"],
             "reactions": json.loads(row["reactions_json"]) if row["reactions_json"] else [],
             "extra": json.loads(row["extra_json"]) if row["extra_json"] else {},
+            "is_favorite": bool(msg_id in favorite_ids) if favorite_ids is not None else False,
         }
 
     def get_messages(
@@ -1182,9 +1350,11 @@ class ArchiveDB:
             ).fetchall()
 
             reply_previews = self._resolve_reply_previews_locked(rows, aliases)
+            favorite_ids = self._fetch_favorite_ids_locked([int(row["id"]) for row in rows])
 
         messages = [
-            self._row_to_message_dict(row, aliases, reply_previews) for row in rows
+            self._row_to_message_dict(row, aliases, reply_previews, favorite_ids)
+            for row in rows
         ]
         highlight_index: int | None = None
         if highlight_target_id is not None:
@@ -1201,12 +1371,84 @@ class ArchiveDB:
             "messages": messages,
         }
 
+    def iter_all_archive_messages(
+        self,
+        batch_size: int = 2000,
+    ) -> Iterator[dict[str, Any]]:
+        """Stream all messages across the entire archive chronologically using keyset pagination."""
+        step = max(1, int(batch_size))
+        with self._lock:
+            chat_ctx, aliases_by_group = self._load_chat_context_locked()
+
+        last_ts: int | None = None
+        last_id: int = -1
+
+        while True:
+            with self._lock:
+                if last_ts is None:
+                    rows = self._conn.execute(
+                        """
+                        SELECT *
+                        FROM messages
+                        ORDER BY timestamp_utc ASC, id ASC
+                        LIMIT ?
+                        """,
+                        (step,),
+                    ).fetchall()
+                else:
+                    rows = self._conn.execute(
+                        """
+                        SELECT *
+                        FROM messages
+                        WHERE (timestamp_utc > ? OR (timestamp_utc = ? AND id > ?))
+                        ORDER BY timestamp_utc ASC, id ASC
+                        LIMIT ?
+                        """,
+                        (last_ts, last_ts, last_id, step),
+                    ).fetchall()
+
+                if not rows:
+                    break
+
+                # Resolve reply previews grouped by effective alias table.
+                rows_by_gid: dict[int | None, list[sqlite3.Row]] = {}
+                for row in rows:
+                    gid = chat_ctx.get(int(row["chat_id"]), {}).get("merged_group_id")
+                    rows_by_gid.setdefault(gid, []).append(row)
+
+                reply_previews: dict[tuple[int, str], dict[str, Any]] = {}
+                for gid, gid_rows in rows_by_gid.items():
+                    grp_aliases = aliases_by_group.get(gid, {}) if gid is not None else {}
+                    reply_previews.update(
+                        self._resolve_reply_previews_locked(gid_rows, grp_aliases)
+                    )
+
+                batch_dicts: list[dict[str, Any]] = []
+                for row in rows:
+                    gid = chat_ctx.get(int(row["chat_id"]), {}).get("merged_group_id")
+                    grp_aliases = aliases_by_group.get(gid, {}) if gid is not None else {}
+                    batch_dicts.append(
+                        self._row_to_message_dict(row, grp_aliases, reply_previews)
+                    )
+                last_ts = int(rows[-1]["timestamp_utc"])
+                last_id = int(rows[-1]["id"])
+
+            for msg_dict in batch_dicts:
+                yield msg_dict
+
+            if len(batch_dicts) < step:
+                break
+
     def iter_all_messages(
         self,
         target_id: str,
         batch_size: int = 2000,
     ) -> Iterator[dict[str, Any]]:
-        """Stream all messages of a chat or merged group chronologically using keyset pagination."""
+        """Stream all messages of a chat, merged group, or entire archive (``all``) chronologically."""
+        if (target_id or "").strip().lower() == "all":
+            yield from self.iter_all_archive_messages(batch_size=batch_size)
+            return
+
         step = max(1, int(batch_size))
         with self._lock:
             resolved = self._resolve_target_locked(target_id)
@@ -1619,9 +1861,692 @@ class ArchiveDB:
                     """
                 ).fetchone()[0]
             )
+            favorites_count = int(
+                self._conn.execute("SELECT COUNT(*) FROM favorites").fetchone()[0]
+            )
         return {
             "chats_count": chats_count,
             "groups_count": groups_count,
             "messages_count": messages_count,
             "media_count": media_count,
+            "favorites_count": favorites_count,
+        }
+
+    # ------------------------------------------------------------------
+    # Favorites, Timeline (DateJump), Media Gallery, and Home Overview
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _resolve_row_target_and_author(
+        cid: int,
+        source: str,
+        raw_author: str,
+        chat_ctx: dict[int, dict[str, Any]],
+        aliases_by_group: dict[int, dict[tuple[str, str], str]],
+        explicit_raw_chat: bool = False,
+    ) -> tuple[str, str, str]:
+        ctx = chat_ctx.get(cid, {})
+        gid = ctx.get("merged_group_id")
+        if gid is not None and not explicit_raw_chat:
+            res_target_id = f"g:{gid}"
+            chat_title = ctx.get("group_title") or ctx.get("title") or ""
+            resolved_author = aliases_by_group.get(gid, {}).get(
+                (source, raw_author), raw_author
+            )
+        else:
+            res_target_id = f"c:{cid}"
+            chat_title = ctx.get("title") or ""
+            resolved_author = raw_author
+        return res_target_id, chat_title, resolved_author
+
+    def add_favorite(self, msg_id: int, note: str = "") -> bool:
+        """Bookmark a message in ``favorites``; returns False if the message does not exist."""
+        try:
+            mid = int(msg_id)
+        except (TypeError, ValueError):
+            return False
+        if mid <= 0:
+            return False
+
+        clean_note = str(note or "")
+        now_iso = _utc_now_iso()
+        with self._lock:
+            exists = self._conn.execute(
+                "SELECT 1 FROM messages WHERE id = ?",
+                (mid,),
+            ).fetchone()
+            if exists is None:
+                return False
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO favorites (msg_id, note, created_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(msg_id) DO UPDATE SET
+                        note = excluded.note,
+                        created_at = excluded.created_at
+                    """,
+                    (mid, clean_note, now_iso),
+                )
+        return True
+
+    def remove_favorite(self, msg_id: int) -> bool:
+        """Remove a message from ``favorites``; returns True if a row was deleted."""
+        try:
+            mid = int(msg_id)
+        except (TypeError, ValueError):
+            return False
+        if mid <= 0:
+            return False
+        with self._lock:
+            with self._conn:
+                cur = self._conn.execute(
+                    "DELETE FROM favorites WHERE msg_id = ?",
+                    (mid,),
+                )
+                return cur.rowcount > 0
+
+    def list_favorites(self, offset: int = 0, limit: int = 100) -> dict[str, Any]:
+        """Return paginated favorited messages enriched with merged target_id and canonical author."""
+        safe_offset = max(0, int(offset))
+        safe_limit = max(0, int(limit))
+
+        with self._lock:
+            chat_ctx, aliases_by_group = self._load_chat_context_locked()
+            total = int(
+                self._conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM favorites f
+                    JOIN messages m ON m.id = f.msg_id
+                    """
+                ).fetchone()[0]
+            )
+            rows = self._conn.execute(
+                """
+                SELECT m.id, m.chat_id, m.source, m.author, m.timestamp_utc, m.timestamp_iso,
+                       m.text, m.entities_json, m.msg_type, m.media_json,
+                       f.note, f.created_at AS saved_at
+                FROM favorites f
+                JOIN messages m ON m.id = f.msg_id
+                ORDER BY f.created_at DESC, m.timestamp_utc DESC, m.id DESC
+                LIMIT ? OFFSET ?
+                """,
+                (safe_limit, safe_offset),
+            ).fetchall()
+
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            cid = int(row["chat_id"])
+            res_target_id, chat_title, resolved_author = self._resolve_row_target_and_author(
+                cid, row["source"], row["author"], chat_ctx, aliases_by_group
+            )
+            items.append(
+                {
+                    "msg_id": int(row["id"]),
+                    "target_id": res_target_id,
+                    "chat_title": chat_title,
+                    "source": row["source"],
+                    "author": resolved_author,
+                    "timestamp_utc": int(row["timestamp_utc"]),
+                    "timestamp_iso": row["timestamp_iso"],
+                    "text": row["text"],
+                    "entities": json.loads(row["entities_json"]) if row["entities_json"] else [],
+                    "type": row["msg_type"],
+                    "media": json.loads(row["media_json"]) if row["media_json"] else [],
+                    "note": row["note"],
+                    "saved_at": row["saved_at"],
+                }
+            )
+
+        return {
+            "total": total,
+            "offset": safe_offset,
+            "limit": safe_limit,
+            "items": items,
+        }
+
+    def get_chat_timeline(self, target_id: str) -> dict[str, Any]:
+        """Return per-year and per-month message counts with each month's first chronological msg_id."""
+        clean_target = (target_id or "").strip()
+        is_all = clean_target.lower() == "all"
+
+        with self._lock:
+            if is_all:
+                rows = self._conn.execute(
+                    """
+                    SELECT
+                        CAST(strftime('%Y', timestamp_utc, 'unixepoch') AS INTEGER) AS y,
+                        CAST(strftime('%m', timestamp_utc, 'unixepoch') AS INTEGER) AS m,
+                        COUNT(*) AS cnt,
+                        MIN(printf('%015d:%015d', timestamp_utc + 100000000000, id)) AS first_key
+                    FROM messages
+                    GROUP BY y, m
+                    ORDER BY y DESC, m ASC
+                    """
+                ).fetchall()
+            else:
+                resolved = self._resolve_target_locked(clean_target)
+                if resolved is None or not resolved[2]:
+                    return {"target_id": clean_target, "years": []}
+                member_ids = resolved[2]
+                placeholders = ",".join("?" for _ in member_ids)
+                rows = self._conn.execute(
+                    f"""
+                    SELECT
+                        CAST(strftime('%Y', timestamp_utc, 'unixepoch') AS INTEGER) AS y,
+                        CAST(strftime('%m', timestamp_utc, 'unixepoch') AS INTEGER) AS m,
+                        COUNT(*) AS cnt,
+                        MIN(printf('%015d:%015d', timestamp_utc + 100000000000, id)) AS first_key
+                    FROM messages
+                    WHERE chat_id IN ({placeholders})
+                    GROUP BY y, m
+                    ORDER BY y DESC, m ASC
+                    """,
+                    member_ids,
+                ).fetchall()
+
+        years_map: dict[int, dict[str, Any]] = {}
+        years_list: list[dict[str, Any]] = []
+        for row in rows:
+            if row["y"] is None or row["m"] is None or not row["first_key"]:
+                continue
+            year_val = int(row["y"])
+            month_val = int(row["m"])
+            cnt = int(row["cnt"])
+            first_msg_id = int(str(row["first_key"]).split(":", 1)[1])
+
+            year_entry = years_map.get(year_val)
+            if year_entry is None:
+                year_entry = {"year": year_val, "count": 0, "months": []}
+                years_map[year_val] = year_entry
+                years_list.append(year_entry)
+            year_entry["count"] += cnt
+            year_entry["months"].append(
+                {
+                    "month": month_val,
+                    "count": cnt,
+                    "first_msg_id": first_msg_id,
+                }
+            )
+
+        return {
+            "target_id": clean_target,
+            "years": years_list,
+        }
+
+    def get_media_gallery(
+        self,
+        target_id: str | None = None,
+        kind: str = "all",
+        offset: int = 0,
+        limit: int = 60,
+    ) -> dict[str, Any]:
+        """Stream stored non-missing media items ordered newest first with per-kind counts."""
+        safe_offset = max(0, int(offset))
+        safe_limit = max(0, int(limit))
+        norm_kind = (kind or "all").strip().lower() or "all"
+        if norm_kind == "round":
+            norm_kind = "round_video"
+
+        counts: dict[str, int] = {"all": 0}
+        for k in _GALLERY_COUNT_KINDS:
+            counts[k] = 0
+
+        clean_target = (target_id or "").strip()
+        if clean_target.lower() == "all":
+            clean_target = ""
+
+        with self._lock:
+            explicit_raw_chat = False
+            scoped_chat_ids: list[int] | None = None
+            if clean_target:
+                resolved = self._resolve_target_locked(clean_target)
+                if resolved is None or not resolved[2]:
+                    return {
+                        "total": 0,
+                        "offset": safe_offset,
+                        "limit": safe_limit,
+                        "counts": counts,
+                        "items": [],
+                    }
+                resolved_kind, _num_id, scoped_chat_ids, _aliases = resolved
+                if resolved_kind == "chat":
+                    explicit_raw_chat = True
+
+            chat_ctx, aliases_by_group = self._load_chat_context_locked()
+
+            if scoped_chat_ids is not None:
+                placeholders = ",".join("?" for _ in scoped_chat_ids)
+                cur = self._conn.execute(
+                    f"""
+                    SELECT id, chat_id, source, author, timestamp_utc, timestamp_iso, text, media_json
+                    FROM messages
+                    WHERE chat_id IN ({placeholders})
+                      AND media_json != '[]' AND media_json != ''
+                    ORDER BY timestamp_utc DESC, id DESC
+                    """,
+                    scoped_chat_ids,
+                )
+            else:
+                cur = self._conn.execute(
+                    """
+                    SELECT id, chat_id, source, author, timestamp_utc, timestamp_iso, text, media_json
+                    FROM messages
+                    WHERE media_json != '[]' AND media_json != ''
+                    ORDER BY timestamp_utc DESC, id DESC
+                    """
+                )
+
+            total = 0
+            items: list[dict[str, Any]] = []
+            page_end = safe_offset + safe_limit
+
+            while True:
+                batch = cur.fetchmany(1000)
+                if not batch:
+                    break
+                for row in batch:
+                    raw_media = row["media_json"]
+                    if not raw_media or raw_media == "[]":
+                        continue
+                    try:
+                        media_list = json.loads(raw_media)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(media_list, list):
+                        continue
+
+                    cid = int(row["chat_id"])
+                    resolved_meta: tuple[str, str, str] | None = None
+
+                    for mi in media_list:
+                        if not isinstance(mi, dict):
+                            continue
+                        if bool(mi.get("missing")):
+                            continue
+                        rel = str(mi.get("stored_relpath") or "").strip().lstrip("/")
+                        if not rel:
+                            continue
+
+                        item_kind = str(mi.get("kind") or "other").strip().lower() or "other"
+                        counts["all"] += 1
+                        if item_kind in counts and item_kind != "all":
+                            counts[item_kind] += 1
+
+                        if norm_kind != "all" and item_kind != norm_kind:
+                            continue
+
+                        match_idx = total
+                        total += 1
+                        if safe_offset <= match_idx < page_end:
+                            if resolved_meta is None:
+                                resolved_meta = self._resolve_row_target_and_author(
+                                    cid,
+                                    row["source"],
+                                    row["author"],
+                                    chat_ctx,
+                                    aliases_by_group,
+                                    explicit_raw_chat=explicit_raw_chat,
+                                )
+                            res_target_id, chat_title, resolved_author = resolved_meta
+                            items.append(
+                                {
+                                    "msg_id": int(row["id"]),
+                                    "target_id": res_target_id,
+                                    "chat_title": chat_title,
+                                    "source": row["source"],
+                                    "author": resolved_author,
+                                    "timestamp_utc": int(row["timestamp_utc"]),
+                                    "timestamp_iso": row["timestamp_iso"],
+                                    "caption": row["text"] or "",
+                                    "kind": item_kind,
+                                    "filename": str(mi.get("filename") or ""),
+                                    "stored_relpath": rel,
+                                    "url": f"/media/{rel}",
+                                    "mime_type": mi.get("mime_type"),
+                                    "duration_sec": mi.get("duration_sec"),
+                                    "width": mi.get("width"),
+                                    "height": mi.get("height"),
+                                    "size_bytes": mi.get("size_bytes"),
+                                }
+                            )
+
+        return {
+            "total": total,
+            "offset": safe_offset,
+            "limit": safe_limit,
+            "counts": counts,
+            "items": items,
+        }
+
+    def get_home_overview(
+        self,
+        data_dir: Path | None = None,
+        today_utc: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Compute real archive overview data for the Home / «В этот день» screen."""
+        today = _ensure_utc_dt(today_utc)
+        today_label = _format_ru_today_label(today)
+        month_day = f"{today.month:02d}-{today.day:02d}"
+
+        with self._lock:
+            chat_ctx, aliases_by_group = self._load_chat_context_locked()
+
+            # 1. Exact same-day memories from earlier years.
+            same_day_rows = self._conn.execute(
+                """
+                SELECT id, chat_id, source, author, timestamp_utc, timestamp_iso,
+                       text, msg_type, media_json
+                FROM messages
+                WHERE strftime('%m-%d', timestamp_utc, 'unixepoch') = ?
+                  AND CAST(strftime('%Y', timestamp_utc, 'unixepoch') AS INTEGER) < ?
+                  AND msg_type NOT IN ('system', 'deleted')
+                ORDER BY timestamp_utc DESC, id DESC
+                """,
+                (month_day, today.year),
+            ).fetchall()
+
+            same_day_by_year: dict[int, list[tuple[tuple[int, int, int], sqlite3.Row, str | None, list[dict[str, Any]]]]] = {}
+            same_day_all_count_by_year: dict[int, int] = {}
+            for row in same_day_rows:
+                dt = datetime.fromtimestamp(int(row["timestamp_utc"]), tz=timezone.utc)
+                yr = dt.year
+                same_day_all_count_by_year[yr] = same_day_all_count_by_year.get(yr, 0) + 1
+                media_list = json.loads(row["media_json"]) if row["media_json"] else []
+                photo_url = _first_valid_photo_url(media_list)
+                score = _memory_quality_score(row["text"], photo_url, int(row["timestamp_utc"]))
+                if score[0] >= 0:
+                    same_day_by_year.setdefault(yr, []).append((score, row, photo_url, media_list))
+
+            for yr in same_day_by_year:
+                same_day_by_year[yr].sort(key=lambda item: item[0], reverse=True)
+
+            selected_memories_raw: list[tuple[sqlite3.Row, str | None, str]] = []
+            used_memory_ids: set[int] = set()
+
+            if same_day_by_year:
+                # One best memory per distinct earlier year (newest earlier year first).
+                for yr in sorted(same_day_by_year.keys(), reverse=True):
+                    _sc, row, photo_url, _ml = same_day_by_year[yr][0]
+                    mid = int(row["id"])
+                    used_memory_ids.add(mid)
+                    ago = _format_ru_years_ago(today.year - yr)
+                    selected_memories_raw.append((row, photo_url, ago))
+                    if len(selected_memories_raw) >= 6:
+                        break
+                # If fewer than 3 memories from distinct years, add up to 3 total highlights from same-day matches.
+                if len(selected_memories_raw) < 3:
+                    extra_pool: list[tuple[tuple[int, int, int], int, sqlite3.Row, str | None]] = []
+                    for yr, entries in same_day_by_year.items():
+                        for sc, row, photo_url, _ml in entries[1:]:
+                            if int(row["id"]) not in used_memory_ids:
+                                extra_pool.append((sc, yr, row, photo_url))
+                    extra_pool.sort(key=lambda item: item[0], reverse=True)
+                    for _sc, yr, row, photo_url in extra_pool:
+                        if len(selected_memories_raw) >= 3:
+                            break
+                        used_memory_ids.add(int(row["id"]))
+                        selected_memories_raw.append(
+                            (row, photo_url, _format_ru_years_ago(today.year - yr))
+                        )
+            else:
+                # Honest fallback: top memorable photo/text highlights from the archive.
+                photo_rows = self._conn.execute(
+                    """
+                    SELECT id, chat_id, source, author, timestamp_utc, timestamp_iso,
+                           text, msg_type, media_json
+                    FROM messages
+                    WHERE (',' || media_kinds || ',') LIKE '%,photo,%'
+                      AND msg_type NOT IN ('system', 'deleted')
+                    ORDER BY timestamp_utc DESC, id DESC
+                    LIMIT 200
+                    """
+                ).fetchall()
+                text_rows = self._conn.execute(
+                    """
+                    SELECT id, chat_id, source, author, timestamp_utc, timestamp_iso,
+                           text, msg_type, media_json
+                    FROM messages
+                    WHERE text != ''
+                      AND msg_type NOT IN ('system', 'deleted')
+                    ORDER BY timestamp_utc DESC, id DESC
+                    LIMIT 200
+                    """
+                ).fetchall()
+
+                seen_candidates: set[int] = set()
+                fallback_candidates: list[tuple[tuple[int, int, int], sqlite3.Row, str | None]] = []
+                for row in (*photo_rows, *text_rows):
+                    mid = int(row["id"])
+                    if mid in seen_candidates:
+                        continue
+                    seen_candidates.add(mid)
+                    media_list = json.loads(row["media_json"]) if row["media_json"] else []
+                    photo_url = _first_valid_photo_url(media_list)
+                    score = _memory_quality_score(row["text"], photo_url, int(row["timestamp_utc"]))
+                    if score[0] >= 0:
+                        fallback_candidates.append((score, row, photo_url))
+
+                fallback_candidates.sort(key=lambda item: item[0], reverse=True)
+                # Prefer diversity across distinct chats first, then fill up to 5.
+                chosen_chats: set[str] = set()
+                deferred: list[tuple[sqlite3.Row, str | None]] = []
+                for _sc, row, photo_url in fallback_candidates:
+                    if len(selected_memories_raw) >= 5:
+                        break
+                    tid, _ct, _au = self._resolve_row_target_and_author(
+                        int(row["chat_id"]), row["source"], row["author"], chat_ctx, aliases_by_group
+                    )
+                    if tid not in chosen_chats:
+                        chosen_chats.add(tid)
+                        selected_memories_raw.append((row, photo_url, "Из архива"))
+                    else:
+                        deferred.append((row, photo_url))
+                for row, photo_url in deferred:
+                    if len(selected_memories_raw) >= 5:
+                        break
+                    selected_memories_raw.append((row, photo_url, "Из архива"))
+
+            memory_fav_ids = self._fetch_favorite_ids_locked(
+                [int(row["id"]) for row, _photo, _ago in selected_memories_raw]
+            )
+
+            memories: list[dict[str, Any]] = []
+            for row, photo_url, ago_label in selected_memories_raw:
+                mid = int(row["id"])
+                ts = int(row["timestamp_utc"])
+                dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+                tid, chat_title, resolved_author = self._resolve_row_target_and_author(
+                    int(row["chat_id"]), row["source"], row["author"], chat_ctx, aliases_by_group
+                )
+                memories.append(
+                    {
+                        "msg_id": mid,
+                        "target_id": tid,
+                        "chat_title": chat_title,
+                        "source": row["source"],
+                        "author": resolved_author,
+                        "text": row["text"],
+                        "timestamp_utc": ts,
+                        "timestamp_iso": row["timestamp_iso"],
+                        "date_label": _format_ru_memory_date(dt),
+                        "ago_label": ago_label,
+                        "photo_url": photo_url,
+                        "is_favorite": mid in memory_fav_ids,
+                    }
+                )
+
+            # 2. Other years: up to 5 representative memories from distinct years.
+            year_count_rows = self._conn.execute(
+                """
+                SELECT
+                    CAST(strftime('%Y', timestamp_utc, 'unixepoch') AS INTEGER) AS y,
+                    COUNT(*) AS cnt
+                FROM messages
+                GROUP BY y
+                ORDER BY y DESC
+                """
+            ).fetchall()
+            year_totals: list[tuple[int, int]] = [
+                (int(r["y"]), int(r["cnt"]))
+                for r in year_count_rows
+                if r["y"] is not None
+            ]
+            earlier_years = [(y, cnt) for y, cnt in year_totals if y < today.year]
+            chosen_years = earlier_years[:5] if earlier_years else year_totals[:5]
+
+            other_years: list[dict[str, Any]] = []
+            for yr, total_in_year in chosen_years:
+                rep_row: sqlite3.Row | None = None
+                rep_media: list[dict[str, Any]] = []
+                yr_count = total_in_year
+
+                if yr in same_day_by_year and same_day_by_year[yr]:
+                    _sc, rep_row, _photo, rep_media = same_day_by_year[yr][0]
+                    yr_count = same_day_all_count_by_year.get(yr, len(same_day_by_year[yr]))
+                else:
+                    y_start = int(datetime(yr, 1, 1, tzinfo=timezone.utc).timestamp())
+                    y_end = int(datetime(yr + 1, 1, 1, tzinfo=timezone.utc).timestamp())
+                    yr_rows = self._conn.execute(
+                        """
+                        SELECT id, chat_id, source, author, timestamp_utc, timestamp_iso,
+                               text, msg_type, media_json
+                        FROM messages
+                        WHERE timestamp_utc >= ? AND timestamp_utc < ?
+                          AND msg_type NOT IN ('system', 'deleted')
+                        ORDER BY timestamp_utc DESC, id DESC
+                        LIMIT 50
+                        """,
+                        (y_start, y_end),
+                    ).fetchall()
+                    best_score: tuple[int, int, int] | None = None
+                    for cand in yr_rows:
+                        c_media = json.loads(cand["media_json"]) if cand["media_json"] else []
+                        c_photo = _first_valid_photo_url(c_media)
+                        c_score = _memory_quality_score(
+                            cand["text"], c_photo, int(cand["timestamp_utc"])
+                        )
+                        if best_score is None or c_score > best_score:
+                            best_score = c_score
+                            rep_row = cand
+                            rep_media = c_media
+                    if rep_row is None:
+                        fallback_row = self._conn.execute(
+                            """
+                            SELECT id, chat_id, source, author, timestamp_utc, timestamp_iso,
+                                   text, msg_type, media_json
+                            FROM messages
+                            WHERE timestamp_utc >= ? AND timestamp_utc < ?
+                            ORDER BY timestamp_utc DESC, id DESC
+                            LIMIT 1
+                            """,
+                            (y_start, y_end),
+                        ).fetchone()
+                        if fallback_row is not None:
+                            rep_row = fallback_row
+                            rep_media = (
+                                json.loads(fallback_row["media_json"])
+                                if fallback_row["media_json"]
+                                else []
+                            )
+
+                if rep_row is None:
+                    continue
+                tid, chat_title, _resolved_author = self._resolve_row_target_and_author(
+                    int(rep_row["chat_id"]),
+                    rep_row["source"],
+                    rep_row["author"],
+                    chat_ctx,
+                    aliases_by_group,
+                )
+                other_years.append(
+                    {
+                        "year": yr,
+                        "msg_id": int(rep_row["id"]),
+                        "target_id": tid,
+                        "chat_title": chat_title,
+                        "text": _preview_text(
+                            rep_row["text"], rep_row["msg_type"], rep_media, max_len=140
+                        ),
+                        "count": yr_count,
+                    }
+                )
+
+            # 3. Summary stats (first message timestamp, last import timestamp, counts).
+            first_msg_row = self._conn.execute(
+                "SELECT timestamp_iso FROM messages ORDER BY timestamp_utc ASC, id ASC LIMIT 1"
+            ).fetchone()
+            first_timestamp_iso = str(first_msg_row["timestamp_iso"]) if first_msg_row is not None else None
+
+            last_import_row = self._conn.execute(
+                "SELECT imported_at FROM imports ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            last_import_iso = str(last_import_row["imported_at"]) if last_import_row is not None else None
+
+        # 4. Stale WhatsApp chats (> 60 days older than today_utc, stalest first, up to 3).
+        raw_chats = self.list_raw_chats()
+        wa_by_target: dict[str, tuple[str, int, str]] = {}
+        for rc in raw_chats:
+            if rc["source"] != "whatsapp":
+                continue
+            last_ts = rc["last_timestamp_utc"]
+            last_iso = rc["last_timestamp_iso"]
+            if last_ts is None or not last_iso:
+                continue
+            gid = rc["merged_group_id"]
+            if gid is not None:
+                tid = f"g:{gid}"
+                title = chat_ctx.get(int(rc["id"]), {}).get("group_title") or rc["title"]
+            else:
+                tid = f"c:{rc['id']}"
+                title = rc["title"]
+            prev = wa_by_target.get(tid)
+            if prev is None or int(last_ts) > prev[1]:
+                wa_by_target[tid] = (title, int(last_ts), str(last_iso))
+
+        stale_whatsapp: list[dict[str, Any]] = []
+        for tid, (title, last_ts, last_iso) in wa_by_target.items():
+            last_dt = datetime.fromtimestamp(last_ts, tz=timezone.utc)
+            days_ago = (today - last_dt).days
+            if days_ago > 60:
+                stale_whatsapp.append(
+                    {
+                        "target_id": tid,
+                        "title": title,
+                        "days_ago": days_ago,
+                        "label": _format_ru_stale_duration(days_ago),
+                        "last_timestamp_iso": last_iso,
+                    }
+                )
+        stale_whatsapp.sort(key=lambda item: (-item["days_ago"], item["title"]))
+        stale_whatsapp = stale_whatsapp[:3]
+
+        # 5. Recent chats and storage summary.
+        recent_chats = self.list_chats()[:4]
+        overview = self.get_overview_stats()
+        effective_data_dir: Path | None = (
+            Path(data_dir)
+            if data_dir is not None
+            else (None if self._is_memory else self.db_path.parent)
+        )
+        summary = {
+            "chats_count": overview["chats_count"],
+            "groups_count": overview["groups_count"],
+            "messages_count": overview["messages_count"],
+            "media_count": overview["media_count"],
+            "favorites_count": overview["favorites_count"],
+            "first_timestamp_iso": first_timestamp_iso,
+            "last_import_iso": last_import_iso,
+            "data_dir": str(effective_data_dir) if effective_data_dir is not None else "",
+            "disk_bytes": _safe_dir_size_bytes(effective_data_dir),
+        }
+
+        return {
+            "today_label": today_label,
+            "memories": memories,
+            "other_years": other_years,
+            "stale_whatsapp": stale_whatsapp,
+            "recent_chats": recent_chats,
+            "summary": summary,
         }

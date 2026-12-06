@@ -969,29 +969,40 @@ def _wait_ui_ready(page: Page) -> None:
     page.wait_for_timeout(180)
 
 
-def _sanitize_datadir_pill(page: Page) -> None:
-    """Mask temp folder path in sidebar footer with a universal path so host username is never shown."""
-    page.evaluate(
-        """() => {
-            const el = document.getElementById('sidebar-datadir');
-            if (el) {
-                el.textContent = '~/.chat_backup';
-                el.title = 'Папка хранилища: ~/.chat_backup';
-            }
-        }"""
-    )
+def _sanitize_datadir_in_routes(context: Any) -> None:
+    """Mask temp folder path in /api/status and /api/home so host username never appears in screenshots."""
+
+    def _mask_json(route: Any) -> None:
+        resp = route.fetch()
+        try:
+            data = json.loads(resp.body().decode("utf-8"))
+            if isinstance(data, dict):
+                if "data_dir" in data:
+                    data["data_dir"] = "~/.chat_backup"
+                if isinstance(data.get("summary"), dict) and "data_dir" in data["summary"]:
+                    data["summary"]["data_dir"] = "~/.chat_backup"
+            route.fulfill(
+                status=resp.status,
+                headers=resp.headers,
+                body=json.dumps(data, ensure_ascii=False).encode("utf-8"),
+            )
+        except Exception:
+            route.fulfill(response=resp)
+
+    context.route("**/api/status", _mask_json)
+    context.route("**/api/home", _mask_json)
 
 
 def _hide_floating_date_and_toasts(page: Page) -> None:
-    """Ensure transient floating date pill or toast popups don't obscure static screenshots."""
+    """Dismiss transient React toast popups cleanly via their own close button (never mutate React DOM)."""
     page.evaluate(
         """() => {
-            const fd = document.getElementById('floating-date');
-            if (fd) fd.classList.add('hidden');
-            const tc = document.getElementById('toast-container');
-            if (tc) tc.innerHTML = '';
+            document.querySelectorAll('[role="status"] button[aria-label="Закрыть"]').forEach((btn) => {
+                btn.click();
+            });
         }"""
     )
+    page.wait_for_timeout(80)
 
 
 def capture_app_screenshots(
@@ -999,102 +1010,86 @@ def capture_app_screenshots(
     server: ChatBKServer,
     demo_meta: dict[str, Any],
 ) -> None:
-    """Capture all 9 desktop views + mobile phone upload page + portable offline archive."""
+    """Capture all desktop views + mobile phone upload page + portable offline archive."""
     context = browser.new_context(
         viewport={"width": 1280, "height": 800},
         device_scale_factor=2,
         locale="ru-RU",
         color_scheme="light",
     )
+    _sanitize_datadir_in_routes(context)
     page = context.new_page()
     page.goto(server.url, wait_until="networkidle")
-    page.wait_for_selector(".chat-item", timeout=10000)
+    page.wait_for_selector('[data-nav="archive"]', timeout=10000)
 
-    # Select the rich merged family chat
+    # Switch to «Переписки» and select the rich merged family chat
+    page.click('[data-nav="archive"]')
+    page.wait_for_selector('[data-chat-id]', timeout=10000)
     family_tid = demo_meta["family_target_id"]
-    page.locator(f'.chat-item[data-target-id="{family_tid}"]').click()
-    page.wait_for_selector(".media-photo", timeout=10000)
-    page.wait_for_selector(".poll-card", timeout=10000)
+    page.locator(f'[data-chat-id="{family_tid}"]').click()
+    page.wait_for_selector('[data-testid="timeline-viewport"] img', timeout=10000)
+    page.wait_for_selector('[data-msg-id]', timeout=10000)
     _wait_ui_ready(page)
 
-    # Ensure VirtualTimeline re-measures heights after photo load and pins cleanly to bottom
+    # Pin VirtualTimeline cleanly to bottom after photo height measurement and wait for floating date pill to fade
     page.evaluate(
         """() => {
-            const vp = document.getElementById('timeline-viewport');
-            if (vp) {
-                vp.scrollTop = vp.scrollHeight;
-            }
+            const vp = document.querySelector('[data-testid="timeline-viewport"]');
+            if (vp) vp.scrollTop = vp.scrollHeight;
         }"""
     )
-    page.wait_for_timeout(250)
+    page.wait_for_timeout(300)
     page.evaluate(
         """() => {
-            const vp = document.getElementById('timeline-viewport');
-            if (vp) {
-                vp.scrollTop = vp.scrollHeight;
-            }
+            const vp = document.querySelector('[data-testid="timeline-viewport"]');
+            if (vp) vp.scrollTop = vp.scrollHeight;
         }"""
     )
+    page.wait_for_timeout(1250)  # Let transient floating date pill fade out cleanly
     _wait_ui_ready(page)
-    _sanitize_datadir_pill(page)
     _hide_floating_date_and_toasts(page)
 
-    # 1. Main Light Theme
+    # 1. Main Light Theme («Фарфор»)
     page.screenshot(path=str(SCREENSHOTS_DIR / "chatbk-main-light.png"))
     print("Captured: docs/screenshots/chatbk-main-light.png")
 
-    # 2. Main Dark Theme
-    page.locator("#btn-theme").click()
+    # 2. Main Dark Theme («Графит»)
+    page.locator('[data-testid="theme-toggle"]').click()
     page.wait_for_timeout(250)
     _hide_floating_date_and_toasts(page)
     page.screenshot(path=str(SCREENSHOTS_DIR / "chatbk-main-dark.png"))
     print("Captured: docs/screenshots/chatbk-main-dark.png")
 
-    # Switch back to Light Theme for remaining desktop feature modals
-    page.locator("#btn-theme").click()
+    # Switch back to Light Theme for remaining desktop views
+    page.locator('[data-testid="theme-toggle"]').click()
     page.wait_for_timeout(220)
     _hide_floating_date_and_toasts(page)
 
-    # 3. Search Drawer (open over «Дизайн и работа» so middle header stays crisp with 0 overlap,
-    # while also showcasing Telegram rich formatting + PDF card alongside ё/е search highlights!)
-    work_tid = demo_meta["work_target_id"]
-    page.locator(f'.chat-item[data-target-id="{work_tid}"]').click()
-    page.wait_for_selector(".media-doc-card", timeout=10000)
-    _wait_ui_ready(page)
-    page.locator("#btn-global-search").click()
-    page.wait_for_selector("#search-drawer:not(.hidden)", timeout=5000)
-    page.fill("#search-query-input", "елочные")
-    page.locator("#btn-run-search").click()
-    page.wait_for_selector("#search-results .search-result-item mark", timeout=10000)
+    # 3. Search Screen (ё/е search highlighting + right filters panel)
+    page.click('[data-nav="search"]')
+    page.wait_for_selector('[data-testid="search-query-input"]', timeout=10000)
+    page.fill('[data-testid="search-query-input"]', "елочные")
+    page.wait_for_selector("main mark", timeout=10000)
     _wait_ui_ready(page)
     _hide_floating_date_and_toasts(page)
     page.screenshot(path=str(SCREENSHOTS_DIR / "chatbk-search.png"))
     print("Captured: docs/screenshots/chatbk-search.png")
-    page.locator("#btn-close-search").click()
-    page.wait_for_timeout(150)
 
-    # Return to the merged family chat for modals (Import, Phone QR, Merge, Stats, Export)
-    page.locator(f'.chat-item[data-target-id="{family_tid}"]').click()
-    page.wait_for_selector(".poll-card", timeout=10000)
-    _wait_ui_ready(page)
-
-    # 4. Import Modal (drag-and-drop zone, phone QR shortcut, local path field, guide tab visible)
-    page.locator("#btn-open-import").click()
-    page.wait_for_selector("#modal-import:not(.hidden)", timeout=5000)
+    # 4. Import Screen (drag-and-drop zone, local disk path, phone QR shortcut, tabs)
+    page.click('[data-nav="import"]')
+    page.wait_for_selector("h1:has-text('Импорт переписки')", timeout=10000)
     _wait_ui_ready(page)
     _hide_floating_date_and_toasts(page)
     page.screenshot(path=str(SCREENSHOTS_DIR / "chatbk-import.png"))
     print("Captured: docs/screenshots/chatbk-import.png")
-    page.locator('#modal-import button[data-close-modal="modal-import"]').click()
-    page.wait_for_timeout(150)
 
-    # 5. Phone QR Modal (live PhoneTransferManager with clean RFC1918 demo IP 192.168.1.42)
-    page.locator("#btn-open-phone").click()
-    page.wait_for_selector("#modal-phone:not(.hidden)", timeout=5000)
-    page.wait_for_selector("#phone-qr-container svg", timeout=10000)
-    # Ensure selected demo IP & crisp URL are active
+    # 5. Phone QR Screen (live PhoneTransferManager with clean RFC1918 demo IP 192.168.1.42)
+    page.click('[data-nav="phone"]')
+    page.wait_for_selector('[data-testid="btn-phone-toggle"]', timeout=10000)
+    page.click('[data-testid="btn-phone-toggle"]')
+    page.wait_for_selector('[data-testid="phone-qr-box"] svg', timeout=10000)
     server.phone_transfer.select_ip(DEMO_LAN_IP)
-    page.wait_for_timeout(1400)  # Let desktop UI poll reflect exact selected IP + SVG
+    page.wait_for_timeout(1650)  # Let desktop UI poll reflect exact selected IP + SVG
     _wait_ui_ready(page)
     _hide_floating_date_and_toasts(page)
     page.screenshot(path=str(SCREENSHOTS_DIR / "chatbk-phone-qr.png"))
@@ -1117,124 +1112,58 @@ def capture_app_screenshots(
     )
     mobile_page = mobile_ctx.new_page()
     mobile_page.goto(local_phone_url, wait_until="networkidle")
-    # Expand the 3-step WhatsApp export hint cleanly
-    mobile_page.locator("details.guide-card > summary").click()
-    mobile_page.wait_for_timeout(250)
+    # Keep the 3-step WhatsApp guide collapsed so the bottom burgundy CTA + privacy note stay visible in 390x844
+    mobile_page.wait_for_timeout(200)
     _wait_ui_ready(mobile_page)
     mobile_page.screenshot(path=str(SCREENSHOTS_DIR / "chatbk-phone-mobile.png"))
     print("Captured: docs/screenshots/chatbk-phone-mobile.png")
     mobile_ctx.close()
 
-    # Stop phone transfer cleanly & close modal
-    page.locator("#btn-phone-toggle").click()
-    page.wait_for_timeout(250)
-    page.locator('#modal-phone button[data-close-modal="modal-phone"]').click()
-    page.wait_for_timeout(150)
+    # Stop phone transfer cleanly
+    page.locator('[data-testid="btn-phone-toggle"]').click()
+    page.wait_for_selector('[data-testid="phone-live-status"]', state="detached", timeout=10000)
+    page.wait_for_timeout(180)
     _hide_floating_date_and_toasts(page)
 
-    # 6. Merge Modal (auto-suggested WA+TG pair + checkboxes + populated author alias table!)
-    page.locator("#btn-open-merge").click()
-    page.wait_for_selector("#modal-merge:not(.hidden)", timeout=5000)
-    page.wait_for_selector("#merge-suggestions .suggestion-card button", timeout=10000)
-    # Click «Выбрать» on the auto-suggested WA+TG pair so checkboxes & author mapping table populate
-    page.locator("#merge-suggestions .suggestion-card button").first.click()
-    page.wait_for_selector("#merge-authors-section:not(.hidden) tbody tr", timeout=10000)
-    # Set clean canonical alias "Мама" for TG "Мама (Елена)" and "Дмитрий" for TG "Дима" to showcase alias mapping
-    page.evaluate(
-        """() => {
-            const rows = document.querySelectorAll('#merge-authors-tbody tr');
-            rows.forEach((tr) => {
-                const orig = (tr.children[1]?.textContent || '').trim();
-                const inp = tr.querySelector('input');
-                if (!inp) return;
-                if (orig === 'Мама (Елена)') {
-                    inp.value = 'Мама';
-                    inp.dispatchEvent(new Event('input', { bubbles: true }));
-                } else if (orig === 'Дима') {
-                    inp.value = 'Дмитрий';
-                    inp.dispatchEvent(new Event('input', { bubbles: true }));
-                }
-            });
-            const titleInput = document.getElementById('merge-title-input');
-            if (titleInput) titleInput.value = 'Мама (WhatsApp + Telegram)';
-            // Compact section spacing gently so suggestion, checkboxes, all 4 author rows,
-            // and the Submit button fit together cleanly with zero clipping.
-            document.querySelectorAll('#modal-merge .merge-section').forEach((s) => {
-                s.style.marginBottom = '10px';
-            });
-            document.querySelectorAll('#modal-merge .author-map-table td, #modal-merge .author-map-table th').forEach((c) => {
-                c.style.padding = '5px 10px';
-            });
-            const mb = document.querySelector('#modal-merge .modal-body');
-            if (mb) mb.scrollTop = 62;
-            if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-        }"""
-    )
+    # 6. Merge Screen (auto-suggested WA+TG pair + checkboxes + populated author alias table!)
+    page.click('[data-nav="merge"]')
+    page.wait_for_selector("button:has-text('Выбрать эту пару')", timeout=10000)
+    page.locator("button:has-text('Выбрать эту пару')").first.click()
+    page.wait_for_selector("table tbody tr", timeout=10000)
+    # Populate clean canonical aliases and merged title via React-friendly fill()
+    mama_input = page.locator('input[aria-label="Отображать Мама (Елена) как"]')
+    if mama_input.count() > 0:
+        mama_input.fill("Мама")
+    dima_input = page.locator('input[aria-label="Отображать Дима как"]')
+    if dima_input.count() > 0:
+        dima_input.fill("Дмитрий")
+    title_input = page.locator('input[placeholder="Например: Мама"]')
+    if title_input.count() > 0:
+        title_input.fill("Мама (WhatsApp + Telegram)")
+    page.evaluate("() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }")
     page.mouse.move(4, 4)
     _wait_ui_ready(page)
     _hide_floating_date_and_toasts(page)
     page.screenshot(path=str(SCREENSHOTS_DIR / "chatbk-merge.png"))
     print("Captured: docs/screenshots/chatbk-merge.png")
-    page.locator('#modal-merge button[data-close-modal="modal-merge"]').click()
-    page.wait_for_timeout(150)
 
-    # 7. Stats Modal (totals + authors SVG + daily SVG + hourly SVG + top words)
-    page.locator("#btn-chat-stats").click()
-    page.wait_for_selector("#modal-stats:not(.hidden) .stats-svg", timeout=10000)
+    # 7. Stats Screen (family merged chat: story headline, KPIs, daily chart, authors, hourly/weekday)
+    page.click('[data-nav="stats"]')
+    page.wait_for_selector('[data-testid="stats-chat-select"]', timeout=10000)
+    page.select_option('[data-testid="stats-chat-select"]', family_tid)
+    page.wait_for_selector("h2:has-text('Кто пишет')", timeout=10000)
     _wait_ui_ready(page)
     _hide_floating_date_and_toasts(page)
-    # Arrange the 4 stats chart cards in a crisp 2x2 grid inside the wide modal ONLY if overflow hides bottom cards,
-    # keeping exact authentic SVGs, KPIs, and top words completely visible without scroll clipping!
-    page.evaluate(
-        """() => {
-            const dlg = document.querySelector('#modal-stats .modal-dialog');
-            const body = document.getElementById('stats-modal-body');
-            if (!dlg || !body) return;
-            if (body.scrollHeight > body.clientHeight + 20) {
-                dlg.style.maxWidth = '1040px';
-                const cards = Array.from(body.querySelectorAll('.stats-chart-card'));
-                if (cards.length === 4) {
-                    const grid = document.createElement('div');
-                    grid.style.display = 'grid';
-                    grid.style.gridTemplateColumns = '1fr 1fr';
-                    grid.style.gap = '12px';
-                    cards.forEach((c) => {
-                        c.style.marginBottom = '0';
-                        grid.appendChild(c);
-                    });
-                    body.appendChild(grid);
-                }
-                const kpis = body.querySelector('.stats-kpis');
-                if (kpis) kpis.style.marginBottom = '12px';
-            }
-            // Keep first/last daily X-axis date ticks inside SVG viewBox bounds
-            const dailyCard = body.querySelectorAll('.stats-chart-card')[1];
-            if (dailyCard) {
-                const ticks = dailyCard.querySelectorAll('svg text');
-                if (ticks.length >= 2) {
-                    ticks[0].setAttribute('x', '14');
-                    ticks[0].setAttribute('text-anchor', 'start');
-                    ticks[ticks.length - 1].setAttribute('x', '546');
-                    ticks[ticks.length - 1].setAttribute('text-anchor', 'end');
-                }
-            }
-        }"""
-    )
-    _wait_ui_ready(page)
     page.screenshot(path=str(SCREENSHOTS_DIR / "chatbk-stats.png"))
     print("Captured: docs/screenshots/chatbk-stats.png")
-    page.locator('#modal-stats button[data-close-modal="modal-stats"]').click()
-    page.wait_for_timeout(150)
 
-    # 8. Export Modal (Portable Offline Archive + Single Chat PDF / TXT / CSV)
-    page.locator("#btn-chat-export").click()
-    page.wait_for_selector("#modal-export:not(.hidden)", timeout=5000)
+    # 8. Export Screen (Portable Offline Archive + folder structure preview + Single Chat PDF / TXT / CSV)
+    page.click('[data-nav="export"]')
+    page.wait_for_selector("h2:has-text('Портативный архив')", timeout=10000)
     _wait_ui_ready(page)
     _hide_floating_date_and_toasts(page)
     page.screenshot(path=str(SCREENSHOTS_DIR / "chatbk-export.png"))
     print("Captured: docs/screenshots/chatbk-export.png")
-    page.locator('#modal-export button[data-close-modal="modal-export"]').click()
-    page.wait_for_timeout(120)
 
     context.close()
 
@@ -1338,8 +1267,8 @@ def _guide_shell_html(
   html, body {{
     margin: 0; padding: 0; width: 1200px; height: 560px; overflow: hidden;
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif;
-    background: linear-gradient(145deg, #f8fafc 0%, #eef2f8 100%);
-    color: #0f172a;
+    background: #f7f7f5;
+    color: #1b1b1f;
     -webkit-font-smoothing: antialiased;
   }}
   .canvas {{
@@ -1349,7 +1278,7 @@ def _guide_shell_html(
   }}
   .canvas::before {{
     content: ""; position: absolute; inset: 0; pointer-events: none;
-    background-image: radial-gradient(circle at 1px 1px, rgba(37, 99, 235, 0.06) 1px, transparent 0);
+    background-image: radial-gradient(circle at 1px 1px, rgba(122, 46, 59, 0.05) 1px, transparent 0);
     background-size: 22px 22px;
   }}
   .header {{
@@ -1359,7 +1288,7 @@ def _guide_shell_html(
   .head-left {{ display: flex; align-items: center; gap: 14px; }}
   .brand-mini {{
     width: 44px; height: 44px; border-radius: 12px; flex-shrink: 0;
-    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.18);
+    box-shadow: 0 4px 12px rgba(122, 46, 59, 0.18);
   }}
   .title-row {{ display: flex; align-items: center; gap: 10px; }}
   .plat-badge {{
@@ -1367,14 +1296,14 @@ def _guide_shell_html(
     background: {badge_bg}; color: {badge_fg}; font-size: 12.5px; font-weight: 700;
     letter-spacing: 0.01em;
   }}
-  h1 {{ margin: 0; font-size: 22px; font-weight: 800; letter-spacing: -0.02em; color: #0f172a; }}
-  .subtitle {{ margin-top: 3px; font-size: 13.5px; color: #475569; }}
+  h1 {{ margin: 0; font-family: Georgia, "Cambria", "Times New Roman", serif; font-size: 23px; font-weight: 500; letter-spacing: -0.01em; color: #1b1b1f; }}
+  .subtitle {{ margin-top: 3px; font-size: 13.5px; color: #4f5057; }}
   .schema-pill {{
     display: inline-flex; align-items: center; gap: 7px;
     padding: 7px 14px; border-radius: 999px;
-    background: #ffffff; border: 1px solid #cbd5e1;
-    color: #334155; font-size: 12.5px; font-weight: 700;
-    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+    background: #ffffff; border: 1px solid #d5d5d0;
+    color: #4f5057; font-size: 12.5px; font-weight: 600;
+    box-shadow: 0 1px 4px rgba(20, 20, 30, 0.04);
   }}
   .schema-dot {{ width: 8px; height: 8px; border-radius: 50%; background: {accent}; }}
 
@@ -1386,28 +1315,28 @@ def _guide_shell_html(
   .step-wrap {{ display: flex; align-items: center; gap: 6px; min-width: 0; }}
   .step-card {{
     flex: 1; height: 100%; background: #ffffff;
-    border: 1px solid #dbe4f0; border-radius: 16px; padding: 15px 15px 14px;
-    box-shadow: 0 8px 22px rgba(15, 23, 42, 0.06);
+    border: 1px solid #e8e8e4; border-radius: 14px; padding: 15px 15px 14px;
+    box-shadow: 0 4px 16px rgba(20, 20, 30, 0.05);
     display: flex; flex-direction: column; justify-content: space-between;
   }}
   .step-head {{ display: flex; align-items: center; gap: 9px; margin-bottom: 10px; }}
   .step-num {{
     width: 26px; height: 26px; border-radius: 50%; flex-shrink: 0;
-    background: {accent}; color: #ffffff; font-size: 13px; font-weight: 800;
+    background: {accent}; color: #ffffff; font-size: 13px; font-weight: 700;
     display: inline-flex; align-items: center; justify-content: center;
   }}
-  .step-title {{ font-size: 14px; font-weight: 750; line-height: 1.25; color: #0f172a; }}
+  .step-title {{ font-size: 14px; font-weight: 700; line-height: 1.25; color: #1b1b1f; }}
   .step-visual {{
-    background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px;
+    background: #f7f7f5; border: 1px solid #e8e8e4; border-radius: 10px;
     height: 204px; display: flex; align-items: center; justify-content: center;
     padding: 8px; overflow: hidden;
   }}
   .step-visual svg {{ width: 100%; height: 100%; display: block; }}
   .step-desc {{
-    margin-top: 10px; font-size: 12.5px; line-height: 1.42; color: #475569;
+    margin-top: 10px; font-size: 12.5px; line-height: 1.42; color: #4f5057;
     min-height: 54px;
   }}
-  .step-desc strong {{ color: #0f172a; font-weight: 700; }}
+  .step-desc strong {{ color: #1b1b1f; font-weight: 700; }}
   .step-desc code {{
     background: {accent_soft}; color: {badge_fg}; padding: 1px 5px;
     border-radius: 5px; font-family: ui-monospace, Consolas, monospace; font-size: 11.8px; font-weight: 600;
@@ -1421,11 +1350,11 @@ def _guide_shell_html(
     position: relative; z-index: 1;
     display: flex; align-items: center; justify-content: space-between;
     padding: 10px 16px; border-radius: 12px;
-    background: #ffffff; border: 1px solid #dbe4f0;
-    font-size: 12.8px; color: #334155;
+    background: #ffffff; border: 1px solid #e8e8e4;
+    font-size: 12.8px; color: #4f5057;
   }}
-  .footer-tip {{ display: flex; align-items: center; gap: 9px; font-weight: 550; }}
-  .footer-brand {{ font-size: 12px; font-weight: 700; color: #64748b; }}
+  .footer-tip {{ display: flex; align-items: center; gap: 9px; font-weight: 500; }}
+  .footer-brand {{ font-size: 12px; font-weight: 600; color: #74757c; }}
 </style>
 </head>
 <body>
@@ -1433,17 +1362,11 @@ def _guide_shell_html(
   <header class="header">
     <div class="head-left">
       <svg class="brand-mini" viewBox="0 0 44 44" fill="none">
-        <defs>
-          <linearGradient id="bgG" x1="0" y1="0" x2="44" y2="44" gradientUnits="userSpaceOnUse">
-            <stop stop-color="#2563eb"/>
-            <stop offset="1" stop-color="#7c3aed"/>
-          </linearGradient>
-        </defs>
-        <rect width="44" height="44" rx="12" fill="url(#bgG)"/>
-        <path d="M11 14.5C11 12.3 12.8 10.5 15 10.5h14c2.2 0 4 1.8 4 4v10c0 2.2-1.8 4-4 4h-8.5L14 33.5V28.5h-1a2 2 0 0 1-2-2v-12z" fill="#fff"/>
-        <circle cx="17.5" cy="19.5" r="2" fill="#2563eb"/>
-        <circle cx="22" cy="19.5" r="2" fill="#4f46e5"/>
-        <circle cx="26.5" cy="19.5" r="2" fill="#7c3aed"/>
+        <rect width="44" height="44" rx="11" fill="#7a2e3b"/>
+        <path d="M11 14.5C11 12.3 12.8 10.5 15 10.5h14c2.2 0 4 1.8 4 4v10c0 2.2-1.8 4-4 4h-8.5L14 33.5V28.5h-1a2 2 0 0 1-2-2v-12z" fill="#f7f7f5"/>
+        <circle cx="17.5" cy="19.5" r="2" fill="#7a2e3b"/>
+        <circle cx="22" cy="19.5" r="2" fill="#7a2e3b"/>
+        <circle cx="26.5" cy="19.5" r="2" fill="#7a2e3b"/>
       </svg>
       <div>
         <div class="title-row">
@@ -1471,7 +1394,7 @@ def _guide_shell_html(
       </svg>
       <span>{footer_tip}</span>
     </div>
-    <div class="footer-brand">Чат БК • 100% локально</div>
+    <div class="footer-brand">Чат БК · Только на этом компьютере</div>
   </footer>
 </div>
 </body>
@@ -1748,7 +1671,7 @@ def render_guide_cards(browser: Browser) -> None:
 
 
 def render_social_preview(browser: Browser) -> None:
-    """Render docs/social-preview.png at exact 1280x640 pixels with framed app preview."""
+    """Render docs/social-preview.png at exact 1280x640 pixels in Porcelain & Graphite aesthetic."""
     main_png_path = SCREENSHOTS_DIR / "chatbk-main-light.png"
     b64_preview = base64.b64encode(main_png_path.read_bytes()).decode("ascii")
 
@@ -1761,8 +1684,8 @@ def render_social_preview(browser: Browser) -> None:
   html, body {{
     margin: 0; padding: 0; width: 1280px; height: 640px; overflow: hidden;
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif;
-    background: linear-gradient(135deg, #090f1f 0%, #111c3a 48%, #1e1b4b 100%);
-    color: #f8fafc;
+    background: linear-gradient(135deg, #151517 0%, #1c191b 52%, #24191e 100%);
+    color: #e9e7e3;
     -webkit-font-smoothing: antialiased;
   }}
   .banner {{
@@ -1770,22 +1693,22 @@ def render_social_preview(browser: Browser) -> None:
     display: flex; align-items: center; justify-content: space-between;
     padding: 46px 52px; gap: 38px; overflow: hidden;
   }}
-  /* Subtle background glow orbs and dot pattern */
+  /* Subtle warm burgundy & porcelain glow */
   .glow-1 {{
-    position: absolute; width: 520px; height: 520px; border-radius: 50%;
-    left: -120px; top: -140px;
-    background: radial-gradient(circle, rgba(37, 99, 235, 0.28) 0%, rgba(37, 99, 235, 0) 70%);
+    position: absolute; width: 540px; height: 540px; border-radius: 50%;
+    left: -140px; top: -160px;
+    background: radial-gradient(circle, rgba(122, 46, 59, 0.34) 0%, rgba(122, 46, 59, 0) 70%);
     pointer-events: none;
   }}
   .glow-2 {{
     position: absolute; width: 640px; height: 640px; border-radius: 50%;
-    right: -80px; bottom: -180px;
-    background: radial-gradient(circle, rgba(124, 58, 237, 0.34) 0%, rgba(124, 58, 237, 0) 70%);
+    right: -90px; bottom: -190px;
+    background: radial-gradient(circle, rgba(226, 154, 163, 0.16) 0%, rgba(226, 154, 163, 0) 70%);
     pointer-events: none;
   }}
   .dot-grid {{
     position: absolute; inset: 0; pointer-events: none;
-    background-image: radial-gradient(circle at 1px 1px, rgba(148, 163, 184, 0.14) 1px, transparent 0);
+    background-image: radial-gradient(circle at 1px 1px, rgba(233, 231, 227, 0.08) 1px, transparent 0);
     background-size: 26px 26px;
   }}
 
@@ -1799,21 +1722,22 @@ def render_social_preview(browser: Browser) -> None:
   }}
   .brand-icon {{
     width: 64px; height: 64px; flex-shrink: 0;
-    filter: drop-shadow(0 10px 24px rgba(37, 99, 235, 0.45));
+    filter: drop-shadow(0 10px 24px rgba(122, 46, 59, 0.45));
   }}
   .brand-kicker {{
-    font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
-    color: #93c5fd; margin-bottom: 4px;
+    font-size: 12.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+    color: #e29aa3; margin-bottom: 4px;
   }}
   .brand-name {{
-    margin: 0; font-size: 52px; font-weight: 850; line-height: 1.02;
-    letter-spacing: -0.03em; color: #ffffff;
+    margin: 0; font-family: Georgia, "Cambria", "Times New Roman", serif;
+    font-size: 54px; font-weight: 500; line-height: 1.02;
+    letter-spacing: -0.02em; color: #f7f7f5;
   }}
   .subtitle {{
-    margin: 0; font-size: 22px; line-height: 1.38; font-weight: 500;
-    color: #cbd5e1;
+    margin: 0; font-size: 21px; line-height: 1.4; font-weight: 400;
+    color: #b3b1ac;
   }}
-  .subtitle strong {{ color: #ffffff; font-weight: 700; }}
+  .subtitle strong {{ color: #f7f7f5; font-weight: 600; }}
 
   .badges-grid {{
     display: grid; grid-template-columns: 1fr 1fr; gap: 11px;
@@ -1822,19 +1746,18 @@ def render_social_preview(browser: Browser) -> None:
   .badge-pill {{
     display: flex; align-items: center; gap: 9px;
     padding: 11px 14px; border-radius: 12px;
-    background: rgba(255, 255, 255, 0.07);
-    border: 1px solid rgba(148, 163, 184, 0.22);
-    font-size: 14px; font-weight: 650; color: #f1f5f9;
-    backdrop-filter: blur(8px);
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(233, 231, 227, 0.14);
+    font-size: 14px; font-weight: 500; color: #e9e7e3;
   }}
-  .b-dot {{ width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }}
-  .b-blue {{ background: #60a5fa; box-shadow: 0 0 10px #60a5fa; }}
-  .b-green {{ background: #4ade80; box-shadow: 0 0 10px #4ade80; }}
-  .b-purple {{ background: #c084fc; box-shadow: 0 0 10px #c084fc; }}
-  .b-amber {{ background: #fbbf24; box-shadow: 0 0 10px #fbbf24; }}
+  .b-dot {{ width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }}
+  .b-rose {{ background: #e29aa3; box-shadow: 0 0 8px rgba(226, 154, 163, 0.65); }}
+  .b-green {{ background: #86c3a1; box-shadow: 0 0 8px rgba(134, 195, 161, 0.65); }}
+  .b-blue {{ background: #8bb4dc; box-shadow: 0 0 8px rgba(139, 180, 220, 0.65); }}
+  .b-amber {{ background: #e0b878; box-shadow: 0 0 8px rgba(224, 184, 120, 0.65); }}
 
   .meta-line {{
-    font-size: 13.5px; color: #94a3b8; font-weight: 500;
+    font-size: 13.5px; color: #8a8984; font-weight: 500;
     display: flex; align-items: center; gap: 10px;
   }}
 
@@ -1844,27 +1767,27 @@ def render_social_preview(browser: Browser) -> None:
   }}
   .window-frame {{
     width: 616px;
-    border-radius: 16px;
-    background: #0f172a;
-    border: 1px solid rgba(148, 163, 184, 0.3);
+    border-radius: 14px;
+    background: #1d1d20;
+    border: 1px solid rgba(233, 231, 227, 0.18);
     box-shadow:
-      0 26px 68px rgba(0, 0, 0, 0.55),
-      0 0 0 1px rgba(255, 255, 255, 0.08);
+      0 26px 68px rgba(0, 0, 0, 0.6),
+      0 0 0 1px rgba(255, 255, 255, 0.06);
     overflow: hidden;
   }}
   .window-bar {{
     height: 32px; padding: 0 14px;
-    background: #1e293b; border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    background: #252528; border-bottom: 1px solid rgba(233, 231, 227, 0.12);
     display: flex; align-items: center; justify-content: space-between;
   }}
   .win-dots {{ display: flex; gap: 7px; }}
   .win-dot {{ width: 10px; height: 10px; border-radius: 50%; }}
   .win-addr {{
     font-family: ui-monospace, Consolas, monospace; font-size: 11px;
-    color: #94a3b8; background: rgba(15, 23, 42, 0.65);
-    padding: 3px 12px; border-radius: 999px; border: 1px solid rgba(148, 163, 184, 0.16);
+    color: #b3b1ac; background: rgba(21, 21, 23, 0.72);
+    padding: 3px 12px; border-radius: 999px; border: 1px solid rgba(233, 231, 227, 0.12);
   }}
-  .window-body {{ background: #ffffff; }}
+  .window-body {{ background: #f7f7f5; }}
   .window-body img {{
     display: block; width: 616px; height: 385px; object-fit: cover; object-position: top left;
   }}
@@ -1879,17 +1802,11 @@ def render_social_preview(browser: Browser) -> None:
   <div class="left">
     <div class="brand-lockup">
       <svg class="brand-icon" viewBox="0 0 64 64" fill="none">
-        <defs>
-          <linearGradient id="spGrad" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-            <stop stop-color="#3b82f6"/>
-            <stop offset="1" stop-color="#7c3aed"/>
-          </linearGradient>
-        </defs>
-        <rect width="64" height="64" rx="17" fill="url(#spGrad)"/>
-        <path d="M16 21c0-3.3 2.7-6 6-6h20c3.3 0 6 2.7 6 6v15c0 3.3-2.7 6-6 6H29l-9.5 7.5V42h-.5a3 3 0 0 1-3-3V21z" fill="#ffffff"/>
-        <circle cx="25" cy="28.5" r="2.9" fill="#2563eb"/>
-        <circle cx="32" cy="28.5" r="2.9" fill="#4f46e5"/>
-        <circle cx="39" cy="28.5" r="2.9" fill="#7c3aed"/>
+        <rect width="64" height="64" rx="16" fill="#7a2e3b"/>
+        <path d="M16 20c0-3.3 2.7-6 6-6h20c3.3 0 6 2.7 6 6v16c0 3.3-2.7 6-6 6H28l-9 7v-7h-1c-1.1 0-2-.9-2-2V20z" fill="#f7f7f5"/>
+        <circle cx="25" cy="28" r="2.6" fill="#7a2e3b"/>
+        <circle cx="32" cy="28" r="2.6" fill="#7a2e3b"/>
+        <circle cx="39" cy="28" r="2.6" fill="#7a2e3b"/>
       </svg>
       <div>
         <div class="brand-kicker">Локальный архив переписок</div>
@@ -1903,8 +1820,8 @@ def render_social_preview(browser: Browser) -> None:
 
     <div class="badges-grid">
       <div class="badge-pill"><span class="b-dot b-blue"></span><span>Windows · macOS · Linux</span></div>
-      <div class="badge-pill"><span class="b-dot b-green"></span><span>100% локально • без облака</span></div>
-      <div class="badge-pill"><span class="b-dot b-purple"></span><span>QR-загрузка с телефона</span></div>
+      <div class="badge-pill"><span class="b-dot b-green"></span><span>Только на этом компьютере</span></div>
+      <div class="badge-pill"><span class="b-dot b-rose"></span><span>QR-загрузка с телефона</span></div>
       <div class="badge-pill"><span class="b-dot b-amber"></span><span>MIT Open Source</span></div>
     </div>
 
@@ -1913,7 +1830,7 @@ def render_social_preview(browser: Browser) -> None:
       <span>•</span>
       <span>Поиск (ё = е)</span>
       <span>•</span>
-      <span>Статистика и PDF / HTML-архив</span>
+      <span>Избранное, медиа и PDF / HTML</span>
     </div>
   </div>
 
@@ -1921,9 +1838,9 @@ def render_social_preview(browser: Browser) -> None:
     <div class="window-frame">
       <div class="window-bar">
         <div class="win-dots">
-          <span class="win-dot" style="background:#ef4444;"></span>
-          <span class="win-dot" style="background:#f59e0b;"></span>
-          <span class="win-dot" style="background:#22c55e;"></span>
+          <span class="win-dot" style="background:#d96b6b;"></span>
+          <span class="win-dot" style="background:#d9a959;"></span>
+          <span class="win-dot" style="background:#6aad82;"></span>
         </div>
         <div class="win-addr">🔒 http://127.0.0.1:8765</div>
         <div style="width:44px;"></div>

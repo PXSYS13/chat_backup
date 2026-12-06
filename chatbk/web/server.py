@@ -54,6 +54,15 @@ EXTRA_MIME_TYPES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
     ".json": "application/json; charset=utf-8",
     ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
     ".webp": "image/webp",
     ".heic": "image/heic",
     ".heif": "image/heif",
@@ -873,14 +882,21 @@ class _ChatBKRequestHandler(BaseHTTPRequestHandler):
 
         if method in ("GET", "HEAD") and raw_path.startswith("/static/"):
             rel = urllib.parse.unquote(raw_path[len("/static/"):]).lstrip("/")
-            if not rel or ".." in Path(rel).parts or "/" in rel or "\\" in rel:
+            if not rel or "\x00" in rel or "\\" in rel:
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "Недопустимый путь к статическому файлу."})
                 return
-            candidate = (self.app.static_dir / rel).resolve()
+            parts = rel.split("/")
+            if any(not part or part in (".", "..") or ":" in part for part in parts):
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Недопустимый путь к статическому файлу."})
+                return
             static_root = self.app.static_dir.resolve()
+            candidate = (static_root / Path(*parts)).resolve()
             try:
                 candidate.relative_to(static_root)
             except ValueError:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Доступ запрещён."})
+                return
+            if candidate == static_root:
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "Доступ запрещён."})
                 return
             self._stream_file(
@@ -921,6 +937,80 @@ class _ChatBKRequestHandler(BaseHTTPRequestHandler):
                     "stats": self.app.db.get_overview_stats(),
                     "imports": self.app.db.get_imports_history(),
                 },
+            )
+            return
+
+        # --- API: главная («В этот день» и обзор архива) ---
+        if method == "GET" and raw_path == "/api/home":
+            self._send_json(
+                HTTPStatus.OK,
+                self.app.db.get_home_overview(data_dir=self.app.data_dir),
+            )
+            return
+
+        # --- API: галерея медиа ---
+        if method == "GET" and raw_path == "/api/media-gallery":
+            target_id = (qget("target_id") or "").strip() or None
+            if target_id and target_id.lower() == "all":
+                target_id = None
+            kind = (qget("kind") or "all").strip().lower() or "all"
+            offset = _parse_int_param(qget("offset"), 0, minimum=0)
+            limit = _parse_int_param(qget("limit"), 60, minimum=1, maximum=200)
+            result = self.app.db.get_media_gallery(
+                target_id=target_id,
+                kind=kind,
+                offset=offset,
+                limit=limit,
+            )
+            self._send_json(HTTPStatus.OK, result)
+            return
+
+        # --- API: избранные сообщения ---
+        if method == "GET" and raw_path == "/api/favorites":
+            offset = _parse_int_param(qget("offset"), 0, minimum=0)
+            limit = _parse_int_param(qget("limit"), 100, minimum=1, maximum=500)
+            self._send_json(
+                HTTPStatus.OK,
+                self.app.db.list_favorites(offset=offset, limit=limit),
+            )
+            return
+
+        if method == "POST" and raw_path.startswith("/api/favorites/"):
+            raw_mid = urllib.parse.unquote(raw_path[len("/api/favorites/"):]).strip("/")
+            try:
+                msg_id = int(raw_mid)
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Некорректный ID сообщения."})
+                return
+            if msg_id <= 0:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Некорректный ID сообщения."})
+                return
+            body = self._read_json_body()
+            raw_note = body.get("note", "")
+            note = "" if raw_note is None else str(raw_note)
+            if not self.app.db.add_favorite(msg_id, note=note):
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Сообщение не найдено."})
+                return
+            self._send_json(
+                HTTPStatus.OK,
+                {"ok": True, "msg_id": msg_id, "is_favorite": True},
+            )
+            return
+
+        if method == "DELETE" and raw_path.startswith("/api/favorites/"):
+            raw_mid = urllib.parse.unquote(raw_path[len("/api/favorites/"):]).strip("/")
+            try:
+                msg_id = int(raw_mid)
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Некорректный ID сообщения."})
+                return
+            if msg_id <= 0:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Некорректный ID сообщения."})
+                return
+            self.app.db.remove_favorite(msg_id)
+            self._send_json(
+                HTTPStatus.OK,
+                {"ok": True, "msg_id": msg_id, "is_favorite": False},
             )
             return
 
@@ -1149,14 +1239,29 @@ class _ChatBKRequestHandler(BaseHTTPRequestHandler):
                     return
 
                 if action == "authors":
+                    if target_id.lower() == "all":
+                        self._send_json(HTTPStatus.OK, {"authors": self.app.db.list_authors(None)})
+                        return
                     if self.app.db.get_chat(target_id) is None:
                         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Чат не найден."})
                         return
                     self._send_json(HTTPStatus.OK, {"authors": self.app.db.list_authors(target_id)})
                     return
 
+                if action == "timeline":
+                    is_all = target_id.lower() == "all"
+                    if not is_all and self.app.db.get_chat(target_id) is None:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Чат не найден."})
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        self.app.db.get_chat_timeline("all" if is_all else target_id),
+                    )
+                    return
+
                 if action == "stats":
-                    if self.app.db.get_chat(target_id) is None:
+                    is_all = target_id.lower() == "all"
+                    if not is_all and self.app.db.get_chat(target_id) is None:
                         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Чат не найден."})
                         return
                     try:
@@ -1167,7 +1272,7 @@ class _ChatBKRequestHandler(BaseHTTPRequestHandler):
                             {"error": "Модуль статистики ещё не подключён."},
                         )
                         return
-                    stats_data = compute_chat_stats(self.app.db, target_id)
+                    stats_data = compute_chat_stats(self.app.db, "all" if is_all else target_id)
                     self._send_json(HTTPStatus.OK, stats_data)
                     return
 

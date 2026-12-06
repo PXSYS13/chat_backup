@@ -149,8 +149,9 @@ def test_index_csp_russian_and_zero_external_refs(live_server: ChatBKServer) -> 
 
     html = raw.decode("utf-8")
     assert "Чат БК" in html
-    assert "100% локально" in html
-    assert "WhatsApp" in html and "Telegram" in html
+    assert 'id="root"' in html
+    assert "/static/app.css" in html
+    assert "/static/app.js" in html
 
     # Строгая проверка: ноль внешних ссылок в тегах <script>, <link>, <img>
     assert not re.search(r"<(?:script|link|img)\b[^>]*\b(?:src|href)\s*=\s*['\"]https?://", html, re.I)
@@ -162,17 +163,23 @@ def test_index_csp_russian_and_zero_external_refs(live_server: ChatBKServer) -> 
     css_text = css_raw.decode("utf-8")
     assert not re.search(r"url\(\s*['\"]?https?://", css_text, re.I)
     assert "@import" not in css_text
+    assert "fonts.googleapis.com" not in css_text.lower()
 
     js_status, js_hdrs, js_raw = _http_request(f"{live_server.url}/static/app.js")
     assert js_status == 200
     assert "javascript" in js_hdrs.get("content-type", "")
     js_text = js_raw.decode("utf-8")
+    assert "Только на этом компьютере" in js_text
+    assert "WhatsApp" in js_text and "Telegram" in js_text
     assert "cdn." not in js_text.lower()
     assert "googleapis.com" not in js_text.lower()
+    assert "gstatic.com" not in js_text.lower()
+    assert "unsplash.com" not in js_text.lower()
 
-    # Path traversal на /static должен отклоняться
-    bad_status, _, _ = _http_request(f"{live_server.url}/static/..%2Fserver.py")
-    assert bad_status in (400, 403, 404)
+    # Path traversal на /static должен отклоняться (включая вложенные сегменты)
+    for bad_rel in ("..%2Fserver.py", "assets/..%2F..%2Fserver.py"):
+        bad_status, _, _ = _http_request(f"{live_server.url}/static/{bad_rel}")
+        assert bad_status in (400, 403, 404)
 
 
 def test_status_endpoint(live_server: ChatBKServer) -> None:
@@ -513,6 +520,192 @@ def test_merge_suggestions_merge_and_unmerge(live_server: ChatBKServer, tmp_path
 
 
 # ---------------------------------------------------------------------------
+# Новые эндпоинты «Фарфор и Графит»: /api/home, /api/media-gallery, /api/favorites,
+# /api/chats/<id>/timeline, /api/chats/all/stats
+# ---------------------------------------------------------------------------
+
+
+def test_porcelain_graphite_api_endpoints(live_server: ChatBKServer, tmp_path: Path) -> None:
+    # Импортируем Telegram single_chat_export и WhatsApp Android RU
+    for p in (TG_SINGLE, WA_ANDROID_RU):
+        st, r = _http_json(f"{live_server.url}/api/import/path", method="POST", payload={"path": str(p)})
+        assert st == 200
+        assert _poll_import_job(live_server.url, r["job_id"])["error"] is None
+
+    # Добавляем старый WhatsApp-чат (2023 год -> >60 дней назад) для проверки stale_whatsapp
+    old_wa_dir = tmp_path / "wa_stale"
+    old_wa_dir.mkdir()
+    (old_wa_dir / "Чат WhatsApp с Дачный архив.txt").write_text(
+        "12.06.2023, 10:15 - Мама: Собрали первую клубнику на даче!\n"
+        "12.06.2023, 10:20 - Дава: Отлично, приеду в субботу!\n",
+        encoding="utf-8",
+    )
+    st_old, r_old = _http_json(
+        f"{live_server.url}/api/import/path",
+        method="POST",
+        payload={"path": str(old_wa_dir)},
+    )
+    assert st_old == 200
+    assert _poll_import_job(live_server.url, r_old["job_id"])["error"] is None
+
+    # Парный WhatsApp чат Алексея -> склеиваем с Telegram, чтобы проверить разрешение target_id="g:<id>"
+    wa_pair = tmp_path / "wa_alexey_pair"
+    wa_pair.mkdir()
+    (wa_pair / "Чат WhatsApp с Алексей Смирнов.txt").write_text(
+        "01.05.2024, 15:35 - Алексей (WA): Привет в WhatsApp!\n"
+        "01.05.2024, 15:37 - Я: Привет, сохраняем этот момент!\n",
+        encoding="utf-8",
+    )
+    st_pair, r_pair = _http_json(
+        f"{live_server.url}/api/import/path",
+        method="POST",
+        payload={"path": str(wa_pair)},
+    )
+    assert st_pair == 200
+    assert _poll_import_job(live_server.url, r_pair["job_id"])["error"] is None
+
+    _, sug_data = _http_json(f"{live_server.url}/api/merge/suggestions")
+    assert len(sug_data["suggestions"]) >= 1
+    st_merge, merge_res = _http_json(
+        f"{live_server.url}/api/merge",
+        method="POST",
+        payload={
+            "chat_ids": sug_data["suggestions"][0]["chat_ids"],
+            "title": "Алексей Смирнов",
+            "author_mapping": [
+                {"source": "whatsapp", "original_author": "Алексей (WA)", "canonical_author": "Алексей Смирнов"},
+                {"source": "whatsapp", "original_author": "Я", "canonical_author": "Дава"},
+            ],
+        },
+    )
+    assert st_merge == 200
+    merged_tid = merge_res["target_id"]
+    assert merged_tid.startswith("g:")
+
+    # 1. GET /api/home
+    st_home, home = _http_json(f"{live_server.url}/api/home")
+    assert st_home == 200
+    assert isinstance(home["today_label"], str) and len(home["today_label"]) > 4
+    assert isinstance(home["memories"], list) and len(home["memories"]) >= 1
+    mem0 = home["memories"][0]
+    for key in ("msg_id", "target_id", "chat_title", "source", "date_label", "ago_label", "is_favorite"):
+        assert key in mem0
+    assert isinstance(home["other_years"], list)
+    assert isinstance(home["stale_whatsapp"], list) and len(home["stale_whatsapp"]) >= 1
+    assert any("Дачный архив" in s["title"] and s["days_ago"] > 60 for s in home["stale_whatsapp"])
+    assert isinstance(home["recent_chats"], list) and 1 <= len(home["recent_chats"]) <= 4
+    summary = home["summary"]
+    assert summary["messages_count"] >= 25
+    assert summary["media_count"] >= 5
+    assert summary["favorites_count"] == 0
+    assert summary["disk_bytes"] > 0
+    assert "Архив Чат БК" in summary["data_dir"]
+
+    # 2. GET /api/media-gallery (общая, по типу, по чату + доступность URL)
+    st_mg, mg_all = _http_json(f"{live_server.url}/api/media-gallery?kind=all&limit=50")
+    assert st_mg == 200
+    assert mg_all["total"] >= 5
+    for k in ("all", "photo", "video", "voice", "round_video", "document"):
+        assert k in mg_all["counts"]
+    assert mg_all["counts"]["all"] == mg_all["total"]
+    assert len(mg_all["items"]) >= 1
+    first_media = mg_all["items"][0]
+    assert first_media["url"].startswith("/media/")
+    media_st, _, media_bytes = _http_request(f"{live_server.url}{first_media['url']}")
+    assert media_st == 200 and len(media_bytes) > 0
+
+    st_ph, mg_photos = _http_json(
+        f"{live_server.url}/api/media-gallery?target_id={urllib.parse.quote(merged_tid)}&kind=photo"
+    )
+    assert st_ph == 200
+    assert mg_photos["total"] >= 1
+    assert all(it["kind"] == "photo" and it["target_id"] == merged_tid for it in mg_photos["items"])
+
+    # 3. /api/favorites (add / list / note / is_favorite in get_messages / delete / error handling)
+    st_fav0, fav0 = _http_json(f"{live_server.url}/api/favorites")
+    assert st_fav0 == 200
+    assert fav0["total"] == 0 and fav0["items"] == []
+
+    st_404, _ = _http_json(f"{live_server.url}/api/favorites/99999999", method="POST", payload={})
+    assert st_404 == 404
+    st_400, _ = _http_json(f"{live_server.url}/api/favorites/not-a-number", method="POST", payload={})
+    assert st_400 == 400
+
+    _, merged_page = _http_json(f"{live_server.url}/api/chats/{merged_tid}/messages?offset=0&limit=50")
+    target_msg = next(m for m in merged_page["messages"] if m["source"] == "whatsapp")
+    target_mid = target_msg["id"]
+    assert target_msg["is_favorite"] is False
+
+    st_add, add_res = _http_json(
+        f"{live_server.url}/api/favorites/{target_mid}",
+        method="POST",
+        payload={"note": "Золотой момент"},
+    )
+    assert st_add == 200
+    assert add_res == {"ok": True, "msg_id": target_mid, "is_favorite": True}
+
+    st_fav1, fav1 = _http_json(f"{live_server.url}/api/favorites")
+    assert st_fav1 == 200
+    assert fav1["total"] == 1
+    fav_item = fav1["items"][0]
+    assert fav_item["msg_id"] == target_mid
+    assert fav_item["target_id"] == merged_tid
+    assert fav_item["note"] == "Золотой момент"
+    assert fav_item["author"] in ("Алексей Смирнов", "Дава")
+
+    _, around_fav = _http_json(
+        f"{live_server.url}/api/chats/{merged_tid}/messages?around={target_mid}&limit=10"
+    )
+    matched = next(m for m in around_fav["messages"] if m["id"] == target_mid)
+    assert matched["is_favorite"] is True
+
+    _, home_after_fav = _http_json(f"{live_server.url}/api/home")
+    assert home_after_fav["summary"]["favorites_count"] == 1
+
+    st_del, del_res = _http_json(f"{live_server.url}/api/favorites/{target_mid}", method="DELETE")
+    assert st_del == 200
+    assert del_res == {"ok": True, "msg_id": target_mid, "is_favorite": False}
+
+    st_fav2, fav2 = _http_json(f"{live_server.url}/api/favorites")
+    assert st_fav2 == 200 and fav2["total"] == 0
+
+    _, around_unfav = _http_json(
+        f"{live_server.url}/api/chats/{merged_tid}/messages?around={target_mid}&limit=10"
+    )
+    assert next(m for m in around_unfav["messages"] if m["id"] == target_mid)["is_favorite"] is False
+
+    # 4. GET /api/chats/<id>/timeline
+    st_tl, tl = _http_json(f"{live_server.url}/api/chats/{merged_tid}/timeline")
+    assert st_tl == 200
+    assert tl["target_id"] == merged_tid
+    assert len(tl["years"]) >= 1
+    first_month = tl["years"][0]["months"][0]
+    assert first_month["count"] >= 1
+    first_mid = first_month["first_msg_id"]
+    st_jmp, jmp = _http_json(f"{live_server.url}/api/chats/{merged_tid}/messages?around={first_mid}&limit=10")
+    assert st_jmp == 200
+    assert jmp["highlight_index"] is not None
+    assert jmp["messages"][jmp["highlight_index"]]["id"] == first_mid
+
+    st_tl_404, _ = _http_json(f"{live_server.url}/api/chats/c:999999/timeline")
+    assert st_tl_404 == 404
+
+    # 5. GET /api/chats/all/stats и /api/chats/<merged_tid>/stats
+    st_all_stats, all_stats = _http_json(f"{live_server.url}/api/chats/all/stats")
+    assert st_all_stats == 200
+    assert all_stats["total_messages"] == summary["messages_count"]
+    assert len(all_stats["by_author"]) >= 2
+    assert len(all_stats["by_day"]) >= 2
+    assert len(all_stats["by_hour"]) == 24
+    assert len(all_stats["by_weekday"]) == 7
+
+    st_m_stats, m_stats = _http_json(f"{live_server.url}/api/chats/{merged_tid}/stats")
+    assert st_m_stats == 200
+    assert m_stats["total_messages"] >= 20
+    assert m_stats["total_messages"] < all_stats["total_messages"]
+
+
+# ---------------------------------------------------------------------------
 # CLI entrypoint smoke tests
 # ---------------------------------------------------------------------------
 
@@ -585,27 +778,34 @@ def test_playwright_live_ui_and_zero_external_network(live_server: ChatBKServer,
         page.on("pageerror", lambda err: page_errors.append(str(err)))
 
         page.goto(live_server.url, wait_until="networkidle")
-        page.wait_for_selector(".chat-item", timeout=10000)
+        page.wait_for_selector('[data-nav="home"]', timeout=10000)
 
-        # Проверяем русский интерфейс и приватный бейдж
-        assert "Чат БК" in page.locator(".brand-title").inner_text()
-        assert "100% локально" in page.locator(".privacy-pill").inner_text()
+        # Проверяем русский интерфейс «Фарфор и Графит» и светлый фон по умолчанию
+        sidebar_text = page.locator("aside").first.inner_text()
+        assert "Чат БК" in sidebar_text
+        assert "Только на этом компьютере" in sidebar_text
+        assert page.locator("html").get_attribute("data-theme") == "light"
+        bg_light = page.evaluate("() => getComputedStyle(document.body).backgroundColor")
+        assert bg_light == "rgb(247, 247, 245)"
 
-        # Открываем объединённый чат Алексея (с богатыми сущностями, медиа, опросом, реакциями)
-        alex_item = page.locator(".chat-item", has_text="Алексей Смирнов").first
-        alex_item.click()
-        page.wait_for_selector(".msg-bubble", timeout=10000)
-        # Прокручиваем к богатой части ленты (фото/реакции/WA+TG/опрос) и дожидаемся скрытия плавающей даты
-        page.evaluate(
-            """() => {
-                const vp = document.getElementById('timeline-viewport');
-                if (vp) vp.scrollTop = Math.max(0, Math.round(vp.scrollHeight * 0.22));
-            }"""
-        )
-        page.wait_for_timeout(1250)
+        # 1. Главная («В этот день»)
+        page.wait_for_selector("h1:has-text('В этот день')", timeout=10000)
+        assert "Продолжить чтение" in page.locator("main").inner_text()
 
-        # Проверяем, что виртуальный скролл отрендерил сообщения
-        assert page.locator(".msg-bubble").count() >= 3
+        # 2. Переписки + DateJump + закладка (Избранное)
+        page.click('[data-nav="archive"]')
+        page.wait_for_selector('[data-chat-id]', timeout=10000)
+        page.wait_for_selector("main h1", timeout=10000)
+        alex_item = page.locator('[data-chat-id]', has_text="Алексей Смирнов").first
+        if "Алексей Смирнов" not in page.locator("main h1").inner_text():
+            with page.expect_response(
+                lambda r: "/api/chats/" in r.url and "/messages" in r.url and r.status == 200,
+                timeout=10000,
+            ):
+                alex_item.click()
+        page.wait_for_selector("main h1:has-text('Алексей Смирнов')", timeout=10000)
+        page.wait_for_function("() => document.querySelectorAll('[data-msg-id]').length >= 3", timeout=10000)
+        assert page.locator('[data-msg-id]').count() >= 3
 
         # Сохраняем скриншот живого окна мессенджера (1280x800)
         screenshot_env = os.environ.get("CHATBK_UI_SCREENSHOT")
@@ -614,27 +814,84 @@ def test_playwright_live_ui_and_zero_external_network(live_server: ChatBKServer,
         page.screenshot(path=str(screenshot_path), full_page=False)
         assert screenshot_path.is_file() and screenshot_path.stat().st_size > 10_000
 
-        # Проверяем поиск с ё/е и подсветку <mark>
-        page.click("#btn-global-search")
-        page.fill("#search-query-input", "все хорошо")
-        page.click("#btn-run-search")
-        page.wait_for_selector(".search-result-item", timeout=10000)
-        assert page.locator(".search-result-item mark").count() >= 1
+        # Проверяем DateJump popover -> переход по месяцу
+        page.click('[data-testid="btn-date-jump"]')
+        page.wait_for_selector('[data-testid="date-jump-popover"]', timeout=10000)
+        month_btn = page.locator('[data-testid="date-jump-popover"] button:not([disabled])').filter(
+            has_text=re.compile(r"^(Янв|Фев|Мар|Апр|Май|Июн|Июл|Авг|Сен|Окт|Ноя|Дек)")
+        ).first
+        month_btn.click()
+        page.wait_for_selector('[data-testid="date-jump-popover"]', state="detached", timeout=5000)
+        page.wait_for_selector('[data-msg-id]', timeout=10000)
 
-        # Клик по результату прыгает в чат и подсвечивает сообщение
-        page.locator(".search-result-item").first.click()
-        page.wait_for_selector(".msg-bubble.msg-highlight", timeout=10000)
+        # Добавляем сообщение в избранное через кнопку закладки
+        first_fav_btn = page.locator('[data-testid^="fav-btn-"]').first
+        first_fav_btn.click(force=True)
+        page.wait_for_selector('[aria-label="Убрать из избранного"]', timeout=10000)
 
-        # Переключаем тему на тёмную и обратно
-        page.click("#btn-theme")
+        # 3. Избранное -> сохранённое сообщение присутствует, переход обратно в переписку работает
+        page.click('[data-nav="favorites"]')
+        page.wait_for_selector("h1:has-text('Все закладки')", timeout=10000)
+        page.locator("button:has-text('Открыть в переписке')").first.click()
+        page.wait_for_selector('[data-testid="timeline-viewport"]', timeout=10000)
+
+        # 4. Фото и видео
+        page.click('[data-nav="media"]')
+        page.wait_for_selector("h1:has-text('Фото и видео')", timeout=10000)
+        page.wait_for_selector('img[src^="/media/"]', timeout=10000)
+
+        # 5. Поиск с ё/е и подсветкой <mark> + переход к сообщению
+        page.click('[data-nav="search"]')
+        page.wait_for_selector('[data-testid="search-query-input"]', timeout=10000)
+        page.fill('[data-testid="search-query-input"]', "все хорошо")
+        page.wait_for_selector("main mark", timeout=10000)
+        assert page.locator("main mark").count() >= 1
+        page.locator("main ul button").first.click()
+        page.wait_for_selector(".msg-jump-highlight", timeout=10000)
+
+        # 6. Статистика («Весь архив» + конкретный чат)
+        page.click('[data-nav="stats"]')
+        page.wait_for_selector('[data-testid="stats-chat-select"]', timeout=10000)
+        page.wait_for_selector("h2:has-text('Кто пишет')", timeout=10000)
+        assert page.locator('[data-testid="stats-chat-select"]').input_value() == "all"
+        chat_option_val = page.evaluate(
+            """() => {
+                const sel = document.querySelector('[data-testid="stats-chat-select"]');
+                return sel && sel.options.length > 1 ? sel.options[1].value : 'all';
+            }"""
+        )
+        page.select_option('[data-testid="stats-chat-select"]', chat_option_val)
+        page.wait_for_selector("h2:has-text('Время суток')", timeout=10000)
+
+        # 7. Импорт (включая вкладку «Как выгрузить чат» и «История импортов»)
+        page.click('[data-nav="import"]')
+        page.wait_for_selector("h1:has-text('Импорт переписки')", timeout=10000)
+        page.locator('button[role="tab"]:has-text("Как выгрузить чат")').click()
+        page.wait_for_selector("h3:has-text('Telegram Desktop')", timeout=5000)
+        page.locator('button[role="tab"]:has-text("История импортов")').click()
+        page.wait_for_selector("table tbody tr", timeout=5000)
+
+        # 8. Объединить
+        page.click('[data-nav="merge"]')
+        page.wait_for_selector("h1:has-text('Объединить переписки')", timeout=10000)
+        assert "Алексей Смирнов" in page.locator("main").inner_text()
+
+        # 9. Экспорт
+        page.click('[data-nav="export"]')
+        page.wait_for_selector("h1:has-text('Экспорт')", timeout=10000)
+        assert "Портативный архив" in page.locator("main").inner_text()
+
+        # 10. С телефона (QR)
+        page.click('[data-nav="phone"]')
+        page.wait_for_selector('[data-testid="btn-phone-toggle"]', timeout=10000)
+
+        # Переключаем тему на тёмную («Графит») и обратно («Фарфор»)
+        page.click('[data-testid="theme-toggle"]')
         assert page.locator("html").get_attribute("data-theme") == "dark"
-        page.click("#btn-theme")
+        bg_dark = page.evaluate("() => getComputedStyle(document.body).backgroundColor")
+        assert bg_dark == "rgb(21, 21, 23)"
+        page.click('[data-testid="theme-toggle"]')
         assert page.locator("html").get_attribute("data-theme") == "light"
-
-        # Открываем модальное окно инструкций и убеждаемся, что SVG-карточки отрендерены
-        page.click("#btn-open-guide")
-        page.wait_for_selector(".guide-card svg", timeout=5000)
-        assert page.locator(".guide-card svg").count() == 3
 
         browser.close()
 
@@ -817,25 +1074,26 @@ def test_playwright_phone_qr_modal_and_mobile_page(live_server: ChatBKServer, tm
     with playwright_sync.sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
 
-        # 1. Десктопное окно: открываем «С телефона (QR)»
+        # 1. Десктопное окно: открываем раздел «С телефона» и включаем приём
         desktop_ctx = browser.new_context(viewport={"width": 1280, "height": 800})
         page = desktop_ctx.new_page()
         _attach_guards(page)
 
         page.goto(live_server.url, wait_until="networkidle")
-        page.wait_for_selector("#btn-open-phone", timeout=10000)
+        page.wait_for_selector('[data-nav="phone"]', timeout=10000)
 
-        page.click("#btn-open-phone")
-        page.wait_for_selector("#modal-phone:not(.hidden)", timeout=10000)
-        page.wait_for_selector("#phone-qr-container svg", timeout=10000)
+        page.click('[data-nav="phone"]')
+        page.wait_for_selector('[data-testid="btn-phone-toggle"]', timeout=10000)
+        page.click('[data-testid="btn-phone-toggle"]')
+        page.wait_for_selector('[data-testid="phone-qr-box"] svg', timeout=10000)
 
-        phone_url = page.locator("#phone-url-input").input_value()
+        phone_url = page.locator('[data-testid="phone-url-input"]').input_value()
         assert "/phone/" in phone_url
-        assert "Осталось" in page.locator("#phone-countdown").inner_text()
-        assert page.locator("#phone-ip-select option").count() >= 1
+        assert "Приём включён" in page.locator('[data-testid="phone-live-status"]').inner_text()
+        assert page.locator('select[aria-label="Выбор сетевого интерфейса"] option').count() >= 1
         page.wait_for_timeout(250)
 
-        # Скриншот десктопного QR-модального окна
+        # Скриншот десктопного экрана QR-приёма
         qr_shot_env = os.environ.get("CHATBK_PHONE_QR_SCREENSHOT")
         qr_shot_path = Path(qr_shot_env) if qr_shot_env else (tmp_path / "ui_phone_qr_modal.png")
         qr_shot_path.parent.mkdir(parents=True, exist_ok=True)
@@ -843,15 +1101,18 @@ def test_playwright_phone_qr_modal_and_mobile_page(live_server: ChatBKServer, tm
         assert qr_shot_path.is_file() and qr_shot_path.stat().st_size > 10_000
 
         # Проверяем, что карточка QR остаётся белой в тёмной теме
-        page.evaluate("() => document.documentElement.setAttribute('data-theme', 'dark')")
-        qr_bg = page.evaluate("() => getComputedStyle(document.querySelector('.phone-qr-card')).backgroundColor")
+        page.click('[data-testid="theme-toggle"]')
+        assert page.locator("html").get_attribute("data-theme") == "dark"
+        qr_bg = page.evaluate(
+            "() => getComputedStyle(document.querySelector('[data-testid=\"phone-qr-box\"]')).backgroundColor"
+        )
         assert qr_bg == "rgb(255, 255, 255)"
-        page.evaluate("() => document.documentElement.setAttribute('data-theme', 'light')")
+        page.click('[data-testid="theme-toggle"]')
+        assert page.locator("html").get_attribute("data-theme") == "light"
 
         # Проверяем живое отображение входящей загрузки и автообновление списка чатов в UI
         parsed = urllib.parse.urlsplit(phone_url)
         mobile_local_url = f"http://127.0.0.1:{parsed.port}{parsed.path}"
-        initial_chats_count = page.locator(".chat-item").count()
         zip_bytes = WA_IOS_ZIP.read_bytes()
         st_in, init_d = _http_json(
             f"{mobile_local_url}/init",
@@ -874,28 +1135,21 @@ def test_playwright_phone_qr_modal_and_mobile_page(live_server: ChatBKServer, tm
         )
         assert st_fi == 200
 
-        page.wait_for_selector("#phone-uploads-list .phone-upload-card.done", timeout=10000)
-        page.wait_for_function(
-            f"() => document.querySelectorAll('.chat-item').length > {initial_chats_count}",
-            timeout=10000,
-        )
+        page.wait_for_selector(f'main li:has-text("{WA_IOS_ZIP.name}")', timeout=10000)
 
-        # Закрываем модалку -> в боковой панели остаётся активная плашка
-        page.click("#modal-phone button[data-close-modal='modal-phone']")
-        page.wait_for_selector("#phone-active-pill:not(.hidden)", timeout=5000)
-        assert "Приём с телефона активен" in page.locator("#phone-pill-text").inner_text()
+        # Переключаемся на «Переписки» -> в боковой панели остаётся живой таймер на пункте «С телефона»,
+        # а новый чат «Даша» появился в списке переписок!
+        page.click('[data-nav="archive"]')
+        page.wait_for_selector('[data-chat-id]', timeout=10000)
+        assert page.locator('[data-chat-id]').count() >= 2
+        assert re.search(r"\d{2}:\d{2}", page.locator('[data-nav="phone"]').inner_text())
 
-        # Повторное открытие по плашке возвращает то же окно с тем же URL
-        page.click("#btn-phone-pill-open")
-        page.wait_for_selector("#modal-phone:not(.hidden)", timeout=5000)
-        assert page.locator("#phone-url-input").input_value() == phone_url
-        page.click("#modal-phone button[data-close-modal='modal-phone']")
-
-        # 2. Мобильная страница загрузки на вьюпорте 390x844
+        # 2. Мобильная страница загрузки на вьюпорте 390x844 (Фарфор и Графит)
         mobile_ctx = browser.new_context(
             viewport={"width": 390, "height": 844},
             is_mobile=True,
             has_touch=True,
+            color_scheme="light",
         )
         mobile_page = mobile_ctx.new_page()
         _attach_guards(mobile_page)
@@ -903,6 +1157,11 @@ def test_playwright_phone_qr_modal_and_mobile_page(live_server: ChatBKServer, tm
         mobile_page.goto(mobile_local_url, wait_until="networkidle")
         mobile_page.wait_for_selector("input[type='file']", state="attached", timeout=10000)
         assert "Чат БК" in mobile_page.content()
+        mob_bg = mobile_page.evaluate("() => getComputedStyle(document.body).backgroundColor")
+        assert mob_bg == "rgb(247, 247, 245)"
+        # Проверяем сворачиваемую подсказку и переключение темы
+        mobile_page.locator("details.guide-card > summary").click()
+        assert mobile_page.locator("details.guide-card").get_attribute("open") is not None
 
         mob_shot_env = os.environ.get("CHATBK_PHONE_MOBILE_SCREENSHOT")
         mob_shot_path = Path(mob_shot_env) if mob_shot_env else (tmp_path / "phone_upload_mobile.png")
@@ -910,11 +1169,15 @@ def test_playwright_phone_qr_modal_and_mobile_page(live_server: ChatBKServer, tm
         mobile_page.screenshot(path=str(mob_shot_path), full_page=False)
         assert mob_shot_path.is_file() and mob_shot_path.stat().st_size > 5_000
 
+        mobile_page.click("#themeToggle")
+        assert mobile_page.evaluate("() => getComputedStyle(document.body).backgroundColor") == "rgb(21, 21, 23)"
         mobile_ctx.close()
 
-        # 3. Останавливаем приём через кнопку «Стоп» на боковой плашке
-        page.click("#btn-phone-pill-stop")
-        page.wait_for_selector("#phone-active-pill.hidden", state="attached", timeout=10000)
+        # 3. Останавливаем приём через кнопку «Выключить приём» на экране «С телефона»
+        page.click('[data-nav="phone"]')
+        page.wait_for_selector('[data-testid="btn-phone-toggle"]', timeout=10000)
+        page.click('[data-testid="btn-phone-toggle"]')
+        page.wait_for_selector('[data-testid="phone-live-status"]', state="detached", timeout=10000)
         st_after, data_after = _http_json(f"{live_server.url}/api/phone/status")
         assert st_after == 200
         assert data_after["active"] is False

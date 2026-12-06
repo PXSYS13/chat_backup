@@ -245,7 +245,11 @@ def render_hourly_svg(by_hour: list[dict[str, Any]]) -> str:
 
 
 def compute_chat_stats(db: ArchiveDB, target_id: str) -> dict[str, Any]:
-    """Stream all messages of ``target_id`` and compute comprehensive chat statistics + SVGs."""
+    """Stream all messages of ``target_id`` (``c:<id>``, ``g:<id>``, or ``all``) and compute stats + SVGs."""
+    clean_target = (target_id or "").strip()
+    if clean_target.lower() == "all":
+        clean_target = "all"
+
     total_messages = 0
     first_date: str | None = None
     last_date: str | None = None
@@ -257,7 +261,7 @@ def compute_chat_stats(db: ArchiveDB, target_id: str) -> dict[str, Any]:
     media_kind_counts: Counter[str] = Counter()
     word_counts: Counter[str] = Counter()
 
-    for msg in db.iter_all_messages(target_id):
+    for msg in db.iter_all_messages(clean_target):
         total_messages += 1
 
         ts = int(msg["timestamp_utc"])

@@ -30,6 +30,10 @@ chatbk_data/
 data/
 exports/
 
+# Frontend build artifacts (keep frontend/src, package*.json, vite.config.ts, and built chatbk/web/static/* tracked)
+frontend/node_modules/
+frontend/dist/
+
 # OS / IDE
 .DS_Store
 Thumbs.db

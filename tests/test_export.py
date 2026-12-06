@@ -480,6 +480,9 @@ def test_portable_archive_folder_zip_dedup_and_security(tmp_path: Path) -> None:
         assert "XMLHttpRequest" not in index_html
         assert not re.search(r"<(?:script|link|img|video|audio|source)[^>]+(?:src|href)=[\"']https?://", index_html, re.IGNORECASE)
         assert "Офлайн-архив Чат БК" in index_html
+        assert "Автономный архив · работает без интернета" in index_html
+        for token_hex in ("#f7f7f5", "#efefeb", "#7a2e3b", "#151517", "#e29aa3"):
+            assert token_hex in index_html
 
         # XSS & JS line-separator safety in ALL emitted .js files
         for js_file in (out_dir / "data").glob("*.js"):
@@ -553,6 +556,17 @@ def test_portable_archive_playwright_file_protocol(tmp_path: Path) -> None:
             assert chat_items.count() == 2
             assert page.evaluate("window.__XSS__") is None
 
+            # Verify Porcelain & Graphite theme toggle and offline badge over file://
+            assert "Автономный архив · работает без интернета" in page.locator(".offline-badge").inner_text()
+            light_bg = page.evaluate("getComputedStyle(document.body).backgroundColor")
+            assert light_bg == "rgb(247, 247, 245)"
+            page.locator("#btnTheme").click()
+            assert page.locator("html").get_attribute("data-theme") == "dark"
+            dark_bg = page.evaluate("getComputedStyle(document.body).backgroundColor")
+            assert dark_bg == "rgb(21, 21, 23)"
+            page.locator("#btnTheme").click()
+            assert page.locator("html").get_attribute("data-theme") == "light"
+
             # Verify astral emoji (🎉) did NOT shift bold entity offset on "Супер" in TG chat
             # AND Telegram poll answers ("В 10:00", "В 15:00") rendered cleanly!
             page.locator(".chat-item", has_text="Работа (TG)").click()
@@ -561,6 +575,12 @@ def test_portable_archive_playwright_file_protocol(tmp_path: Path) -> None:
             assert "Супер" in bold_texts
             poll_text = page.locator(".card-box").inner_text()
             assert "В 10:00" in poll_text and "В 15:00" in poll_text
+
+            # Verify photo lightbox opens and closes cleanly
+            page.locator("[data-lightbox]").first.click()
+            page.wait_for_selector("#lightboxModal.open", timeout=5000)
+            page.locator("#btnCloseLightbox").click()
+            assert page.locator("#lightboxModal.open").count() == 0
 
             # Switch to first chat ("Семья и Друзья") and verify Russian messages + poll + missing badge
             page.locator(".chat-item", has_text="Семья и Друзья").click()

@@ -6,74 +6,76 @@
   <meta name="color-scheme" content="light dark">
   <title>Чат БК — Загрузка с телефона</title>
   <style>
+    /* Палитра «Фарфор и Графит» — без внешних шрифтов и сетевых запросов */
     :root {
-      --bg: #f3f5f9;
-      --surface: #ffffff;
-      --surface-2: #f6f8fc;
-      --border: #e2e8f0;
-      --border-strong: #cbd5e1;
-      --text: #0f172a;
-      --text-secondary: #475569;
-      --text-muted: #64748b;
-      --accent: #2563eb;
-      --accent-hover: #1d4ed8;
-      --accent-soft: rgba(37, 99, 235, 0.1);
-      --accent-ring: rgba(37, 99, 235, 0.25);
-      --success: #15803d;
-      --success-bg: #dcfce7;
-      --warn: #b45309;
-      --warn-bg: #fef3c7;
-      --danger: #dc2626;
-      --danger-bg: #fee2e2;
-      --shadow: 0 6px 20px rgba(15, 23, 42, 0.07);
-      --radius: 16px;
-      --font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif;
+      color-scheme: light;
+      --paper: #f7f7f5;
+      --sheet: #ffffff;
+      --sheet-2: #f1f1ee;
+      --ink: #1b1b1f;
+      --ink-2: #4f5057;
+      --ink-3: #74757c;
+      --rule: #e8e8e4;
+      --rule-2: #d5d5d0;
+      --accent: #7a2e3b;
+      --accent-ink: #ffffff;
+      --accent-soft: #f5e9eb;
+      --ok: #2c7350;
+      --ok-soft: #e5f0ea;
+      --warn: #8a5318;
+      --warn-soft: #f7efe2;
+      --danger: #a12937;
+      --danger-soft: #fae8ea;
+      --shadow-card: 0 1px 2px rgba(20, 20, 30, 0.04);
+      --font-serif: Georgia, "Times New Roman", "Palatino Linotype", "Book Antiqua", serif;
+      --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
 
     @media (prefers-color-scheme: dark) {
       :root:not([data-theme="light"]) {
-        --bg: #0b1120;
-        --surface: #162033;
-        --surface-2: #1c2840;
-        --border: #25334d;
-        --border-strong: #36496b;
-        --text: #f1f5f9;
-        --text-secondary: #cbd5e1;
-        --text-muted: #94a3b8;
-        --accent: #3b82f6;
-        --accent-hover: #60a5fa;
-        --accent-soft: rgba(59, 130, 246, 0.18);
-        --accent-ring: rgba(59, 130, 246, 0.32);
-        --success: #4ade80;
-        --success-bg: rgba(34, 197, 94, 0.18);
-        --warn: #fbbf24;
-        --warn-bg: rgba(251, 191, 36, 0.16);
-        --danger: #f87171;
-        --danger-bg: rgba(248, 113, 113, 0.18);
-        --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+        color-scheme: dark;
+        --paper: #151517;
+        --sheet: #1d1d20;
+        --sheet-2: #252528;
+        --ink: #e9e7e3;
+        --ink-2: #b3b1ac;
+        --ink-3: #8a8984;
+        --rule: #2a2a2e;
+        --rule-2: #3a3a3f;
+        --accent: #e29aa3;
+        --accent-ink: #2a0f15;
+        --accent-soft: #3a2228;
+        --ok: #86c3a1;
+        --ok-soft: #1f2c25;
+        --warn: #e0b878;
+        --warn-soft: #2c2419;
+        --danger: #ea98a2;
+        --danger-soft: #3a2025;
+        --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
       }
     }
 
     :root[data-theme="dark"] {
-      --bg: #0b1120;
-      --surface: #162033;
-      --surface-2: #1c2840;
-      --border: #25334d;
-      --border-strong: #36496b;
-      --text: #f1f5f9;
-      --text-secondary: #cbd5e1;
-      --text-muted: #94a3b8;
-      --accent: #3b82f6;
-      --accent-hover: #60a5fa;
-      --accent-soft: rgba(59, 130, 246, 0.18);
-      --accent-ring: rgba(59, 130, 246, 0.32);
-      --success: #4ade80;
-      --success-bg: rgba(34, 197, 94, 0.18);
-      --warn: #fbbf24;
-      --warn-bg: rgba(251, 191, 36, 0.16);
-      --danger: #f87171;
-      --danger-bg: rgba(248, 113, 113, 0.18);
-      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      color-scheme: dark;
+      --paper: #151517;
+      --sheet: #1d1d20;
+      --sheet-2: #252528;
+      --ink: #e9e7e3;
+      --ink-2: #b3b1ac;
+      --ink-3: #8a8984;
+      --rule: #2a2a2e;
+      --rule-2: #3a3a3f;
+      --accent: #e29aa3;
+      --accent-ink: #2a0f15;
+      --accent-soft: #3a2228;
+      --ok: #86c3a1;
+      --ok-soft: #1f2c25;
+      --warn: #e0b878;
+      --warn-soft: #2c2419;
+      --danger: #ea98a2;
+      --danger-soft: #3a2025;
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
     }
 
     *, *::before, *::after {
@@ -84,128 +86,229 @@
       margin: 0;
       padding: 0;
       min-height: 100%;
-      background: var(--bg);
-      color: var(--text);
-      font-family: var(--font);
+      background: var(--paper);
+      color: var(--ink);
+      font-family: var(--font-sans);
       -webkit-font-smoothing: antialiased;
-      line-height: 1.45;
+      line-height: 1.5;
+    }
+
+    ::selection {
+      background: var(--accent-soft);
+      color: var(--ink);
     }
 
     .page {
-      max-width: 460px;
+      width: 100%;
+      max-width: 480px;
+      min-height: 100vh;
+      min-height: 100dvh;
       margin: 0 auto;
-      padding: max(16px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom));
+      padding: max(26px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
       display: flex;
       flex-direction: column;
-      gap: 14px;
     }
 
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      box-shadow: var(--shadow);
-      padding: 16px;
-    }
-
-    .header-top {
+    /* Editorial Top Bar */
+    .topbar {
       display: flex;
-      align-items: flex-start;
+      align-items: center;
       justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand-wordmark {
+      font-family: var(--font-serif);
+      font-size: 20px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
       gap: 10px;
     }
 
-    .brand {
-      display: flex;
+    .lan-pill {
+      display: inline-flex;
       align-items: center;
-      gap: 11px;
+      gap: 6px;
+      font-size: 12.5px;
+      color: var(--ink-3);
     }
 
-    .brand-icon {
-      width: 42px;
-      height: 42px;
-      border-radius: 12px;
-      background: var(--accent);
-      color: #ffffff;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+    .lan-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok);
       flex-shrink: 0;
-    }
-
-    .brand-title {
-      margin: 0;
-      font-size: 18px;
-      font-weight: 700;
-      letter-spacing: -0.01em;
-      line-height: 1.25;
     }
 
     .theme-btn {
       appearance: none;
-      border: 1px solid var(--border);
-      background: var(--surface-2);
-      color: var(--text-secondary);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-2);
       width: 36px;
       height: 36px;
-      border-radius: 10px;
+      border-radius: 999px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
       flex-shrink: 0;
       padding: 0;
+      transition: background-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .theme-btn:hover {
+      background: var(--sheet-2);
+      color: var(--ink);
     }
 
     .theme-btn:active {
-      transform: scale(0.95);
+      transform: scale(0.94);
     }
 
-    .wifi-badge {
-      display: inline-flex;
+    .icon-sun { display: none; }
+    .icon-moon { display: block; }
+    :root[data-theme="dark"] .icon-sun { display: block; }
+    :root[data-theme="dark"] .icon-moon { display: none; }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) .icon-sun { display: block; }
+      :root:not([data-theme="light"]) .icon-moon { display: none; }
+    }
+
+    /* Connection Status Card */
+    .conn-card {
+      margin-top: 22px;
+      display: flex;
       align-items: center;
-      gap: 7px;
-      margin-top: 12px;
-      padding: 6px 11px;
-      border-radius: 999px;
-      background: var(--success-bg);
-      color: var(--success);
-      font-size: 13px;
-      font-weight: 600;
+      gap: 12px;
+      border-radius: 14px;
+      background: var(--sheet);
+      padding: 12px 16px;
+      box-shadow: 0 0 0 1px var(--rule), var(--shadow-card);
     }
 
-    .wifi-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: currentColor;
+    .conn-icon {
+      color: var(--ok);
       flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
     }
 
-    .privacy-note {
-      margin: 10px 0 0;
-      font-size: 13px;
-      color: var(--text-secondary);
+    .conn-body {
+      min-width: 0;
+      flex: 1;
     }
 
-    /* Collapsible WhatsApp 3-step guide */
-    details.guide-card {
+    .conn-title {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--ink);
+      line-height: 1.3;
+    }
+
+    .conn-sub {
+      margin-top: 2px;
+      font-size: 12.5px;
+      color: var(--ink-3);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Hero Heading */
+    .hero-title {
+      margin: 28px 0 0;
+      font-family: var(--font-serif);
+      font-size: 28px;
+      line-height: 1.2;
+      font-weight: 500;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+    }
+
+    /* Numbered Steps */
+    .steps-list {
+      margin: 18px 0 0;
       padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .steps-list.is-compact {
+      display: none;
+    }
+
+    .step-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+    }
+
+    .step-num {
+      width: 16px;
+      flex-shrink: 0;
+      font-family: var(--font-serif);
+      font-size: 20px;
+      line-height: 1.15;
+      color: var(--accent);
+      font-weight: 500;
+    }
+
+    .step-text {
+      margin: 0;
+      font-size: 14.5px;
+      line-height: 1.55;
+      color: var(--ink-2);
+    }
+
+    .step-text code,
+    .guide-steps code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      background: var(--sheet-2);
+      color: var(--ink);
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+
+    /* Collapsible 3-step WhatsApp Guide */
+    details.guide-card {
+      margin-top: 20px;
+      background: var(--sheet);
+      border-radius: 14px;
+      box-shadow: 0 0 0 1px var(--rule), var(--shadow-card);
       overflow: hidden;
     }
 
     details.guide-card > summary {
       list-style: none;
       cursor: pointer;
-      padding: 14px 16px;
+      padding: 13px 16px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      font-weight: 600;
-      font-size: 14px;
-      color: var(--text);
+      font-weight: 500;
+      font-size: 13.5px;
+      color: var(--ink);
       user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      transition: background-color 0.15s ease;
+    }
+
+    details.guide-card > summary:hover {
+      background: var(--sheet-2);
     }
 
     details.guide-card > summary::-webkit-details-marker {
@@ -216,12 +319,18 @@
       display: flex;
       align-items: center;
       gap: 9px;
+      color: var(--ink);
+    }
+
+    .guide-summary-left svg {
+      color: var(--accent);
+      flex-shrink: 0;
     }
 
     .guide-chevron {
-      width: 18px;
-      height: 18px;
-      color: var(--text-muted);
+      width: 16px;
+      height: 16px;
+      color: var(--ink-3);
       transition: transform 0.2s ease;
       flex-shrink: 0;
     }
@@ -231,27 +340,26 @@
     }
 
     .guide-body {
-      padding: 0 16px 16px;
-      border-top: 1px solid var(--border);
+      padding: 12px 16px 16px;
+      border-top: 1px solid var(--rule);
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 10px;
       font-size: 13.5px;
-      color: var(--text-secondary);
+      color: var(--ink-2);
     }
 
     .guide-platform {
-      margin-top: 12px;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 12px;
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 10px;
       padding: 11px 13px;
     }
 
     .guide-platform-title {
       font-size: 13px;
-      font-weight: 700;
-      color: var(--text);
+      font-weight: 600;
+      color: var(--ink);
       margin: 0 0 6px;
     }
 
@@ -261,13 +369,200 @@
       display: flex;
       flex-direction: column;
       gap: 4px;
+      line-height: 1.48;
     }
 
-    /* Dropzone / File picker */
-    .upload-card {
+    .guide-steps strong {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    /* Transfers List (editorial hairline rows matching design) */
+    .transfers-list {
+      margin-top: 20px;
+      border-top: 1px solid var(--rule);
       display: flex;
       flex-direction: column;
-      gap: 12px;
+    }
+
+    .transfers-list:empty {
+      display: none;
+    }
+
+    .transfer-item {
+      border-bottom: 1px solid var(--rule);
+      padding: 14px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .transfer-head {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+
+    .transfer-file-icon {
+      color: var(--ink-3);
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .transfer-name {
+      min-width: 0;
+      flex: 1;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .transfer-stage {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ink-2);
+      white-space: nowrap;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .transfer-stage.is-done {
+      color: var(--ok);
+    }
+
+    .transfer-stage.is-error {
+      color: var(--danger);
+    }
+
+    .transfer-meta {
+      padding-left: 29px;
+      font-size: 12.5px;
+      color: var(--ink-3);
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .progress-track {
+      margin-left: 29px;
+      margin-top: 2px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--sheet-2);
+      overflow: hidden;
+    }
+
+    .progress-track.is-hidden {
+      display: none;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--accent);
+      transition: width 0.2s ease;
+    }
+
+    .progress-fill.is-done {
+      background: var(--ok);
+    }
+
+    .progress-fill.is-error {
+      background: var(--danger);
+    }
+
+    .progress-fill.is-importing {
+      background: linear-gradient(
+        90deg,
+        var(--accent) 0%,
+        var(--rule-2) 50%,
+        var(--accent) 100%
+      );
+      background-size: 200% 100%;
+      animation: shimmer 1.2s linear infinite;
+    }
+
+    @keyframes shimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+
+    .transfer-summary {
+      margin-left: 29px;
+      margin-top: 4px;
+      font-size: 13px;
+      line-height: 1.45;
+      padding: 9px 12px;
+      border-radius: 10px;
+      font-weight: 500;
+    }
+
+    .transfer-summary.is-done {
+      background: var(--ok-soft);
+      color: var(--ok);
+    }
+
+    .transfer-summary.is-error {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    .done-note {
+      margin: 14px 0 0;
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--ink-2);
+    }
+
+    .done-note[hidden] {
+      display: none;
+    }
+
+    /* Screen-on / Wake Lock hint */
+    .screen-hint {
+      margin-top: 16px;
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 10px 13px;
+      border-radius: 12px;
+      background: var(--sheet-2);
+      color: var(--ink-2);
+      font-size: 13px;
+      line-height: 1.45;
+      transition: background-color 0.2s ease, color 0.2s ease;
+    }
+
+    .screen-hint.is-active {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .screen-hint.is-locked {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .screen-hint svg {
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    /* Upload CTA & Dropzone Section (pinned toward bottom) */
+    .upload-section {
+      margin-top: auto;
+      padding-top: 26px;
+      display: flex;
+      flex-direction: column;
     }
 
     .file-input-hidden {
@@ -285,259 +580,146 @@
     .dropzone {
       display: flex;
       flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      text-align: center;
+      align-items: stretch;
       gap: 10px;
-      min-height: 168px;
-      padding: 22px 16px;
-      border: 2px dashed var(--border-strong);
-      border-radius: 14px;
-      background: var(--surface-2);
+      border-radius: 16px;
+      padding: 0;
       cursor: pointer;
-      transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.12s ease;
+      transition: background-color 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
       -webkit-tap-highlight-color: transparent;
     }
 
-    .dropzone:hover,
     .dropzone.is-dragover {
-      border-color: var(--accent);
+      padding: 12px;
       background: var(--accent-soft);
-    }
-
-    .dropzone:active {
-      transform: scale(0.99);
+      box-shadow: 0 0 0 2px var(--accent);
     }
 
     .dropzone.is-busy {
-      opacity: 0.65;
+      opacity: 0.55;
       pointer-events: none;
     }
 
-    .dropzone-icon {
-      width: 52px;
-      height: 52px;
-      border-radius: 50%;
-      background: var(--accent-soft);
-      color: var(--accent);
+    .pick-cta {
+      height: 56px;
+      width: 100%;
+      border-radius: 14px;
+      background: var(--accent);
+      color: var(--accent-ink);
       display: flex;
       align-items: center;
       justify-content: center;
+      gap: 9px;
+      font-size: 16px;
+      font-weight: 500;
+      letter-spacing: -0.005em;
+      transition: filter 0.15s ease, transform 0.12s ease, background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
     }
 
-    .pick-cta {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      padding: 12px 20px;
-      border-radius: 12px;
-      background: var(--accent);
-      color: #ffffff;
-      font-size: 15px;
-      font-weight: 600;
-      box-shadow: 0 3px 10px var(--accent-ring);
+    .dropzone:hover .pick-cta {
+      filter: brightness(1.08);
+    }
+
+    .dropzone:active .pick-cta {
+      transform: scale(0.985);
+    }
+
+    .dropzone.is-done-state .pick-cta {
+      background: var(--sheet);
+      color: var(--ink);
+      border: 1px solid var(--rule-2);
+    }
+
+    .dropzone.is-done-state:hover .pick-cta {
+      background: var(--sheet-2);
+      filter: none;
     }
 
     .dropzone-hint {
-      font-size: 13px;
-      color: var(--text-muted);
-      max-width: 300px;
+      text-align: center;
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: var(--ink-3);
+      padding: 0 4px;
     }
 
-    .screen-hint {
-      display: flex;
-      align-items: center;
-      gap: 9px;
-      padding: 10px 12px;
-      border-radius: 12px;
-      background: var(--warn-bg);
-      color: var(--warn);
-      font-size: 13px;
-      font-weight: 500;
-    }
-
-    .screen-hint.is-locked {
-      background: var(--accent-soft);
-      color: var(--accent);
-    }
-
-    .screen-hint svg {
-      flex-shrink: 0;
-    }
-
-    /* Transfers list */
-    .transfers-list {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .transfers-list:empty {
-      display: none;
-    }
-
-    .transfer-item {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 14px;
-      box-shadow: var(--shadow);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .transfer-head {
+    .privacy-foot {
+      margin: 16px 0 0;
       display: flex;
       align-items: flex-start;
-      justify-content: space-between;
       gap: 8px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--ink-3);
     }
 
-    .transfer-name {
-      font-size: 14px;
-      font-weight: 600;
-      color: var(--text);
-      word-break: break-word;
-    }
-
-    .transfer-stage {
-      font-size: 12px;
-      font-weight: 600;
-      padding: 3px 9px;
-      border-radius: 999px;
-      white-space: nowrap;
+    .privacy-foot svg {
       flex-shrink: 0;
-      background: var(--accent-soft);
-      color: var(--accent);
-    }
-
-    .transfer-stage.is-done {
-      background: var(--success-bg);
-      color: var(--success);
-    }
-
-    .transfer-stage.is-error {
-      background: var(--danger-bg);
-      color: var(--danger);
-    }
-
-    .progress-track {
-      width: 100%;
-      height: 10px;
-      border-radius: 999px;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      overflow: hidden;
-    }
-
-    .progress-fill {
-      height: 100%;
-      width: 0%;
-      border-radius: 999px;
-      background: var(--accent);
-      transition: width 0.2s ease;
-    }
-
-    .progress-fill.is-done {
-      background: var(--success);
-    }
-
-    .progress-fill.is-error {
-      background: var(--danger);
-    }
-
-    .progress-fill.is-importing {
-      background: linear-gradient(
-        90deg,
-        var(--accent) 0%,
-        #60a5fa 50%,
-        var(--accent) 100%
-      );
-      background-size: 200% 100%;
-      animation: shimmer 1.2s linear infinite;
-    }
-
-    @keyframes shimmer {
-      0% { background-position: 200% 0; }
-      100% { background-position: -200% 0; }
-    }
-
-    .transfer-meta {
-      font-size: 13px;
-      color: var(--text-secondary);
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    .transfer-summary {
-      font-size: 13.5px;
-      padding: 10px 12px;
-      border-radius: 10px;
-      font-weight: 500;
-    }
-
-    .transfer-summary.is-done {
-      background: var(--success-bg);
-      color: var(--success);
-    }
-
-    .transfer-summary.is-error {
-      background: var(--danger-bg);
-      color: var(--danger);
-    }
-
-    .footer-note {
-      text-align: center;
-      font-size: 12px;
-      color: var(--text-muted);
-      padding: 4px 8px;
+      margin-top: 2px;
     }
   </style>
 </head>
 <body>
   <main class="page">
-    <section class="card" aria-label="Заголовок">
-      <div class="header-top">
-        <div class="brand">
-          <div class="brand-icon" aria-hidden="true">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-              <path d="M12 7v6"/>
-              <path d="M9 10l3-3 3 3"/>
-            </svg>
-          </div>
-          <h1 class="brand-title">Чат БК — Загрузка с телефона</h1>
-        </div>
-        <button type="button" class="theme-btn" id="themeToggle" title="Переключить тему" aria-label="Переключить тему">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <header class="topbar" aria-label="Заголовок">
+      <span class="brand-wordmark">Чат БК</span>
+      <div class="topbar-right">
+        <span class="lan-pill">
+          <span class="lan-dot" aria-hidden="true"></span>
+          <span>Wi-Fi</span>
+        </span>
+        <button type="button" class="theme-btn" id="themeToggle" title="Сменить тему" aria-label="Сменить тему">
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+          </svg>
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"/>
             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
           </svg>
         </button>
       </div>
-      <div class="wifi-badge">
-        <span class="wifi-dot" aria-hidden="true"></span>
-        <span>По домашнему Wi-Fi • без интернета</span>
-      </div>
-      <p class="privacy-note">
-        Только отправка файлов экспорта на ваш компьютер. Просмотр переписок архива с телефона закрыт.
-      </p>
-    </section>
+    </header>
 
-    <details class="card guide-card">
+    <div class="conn-card" role="status">
+      <span class="conn-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/>
+        </svg>
+      </span>
+      <div class="conn-body">
+        <div class="conn-title">Подключено к компьютеру</div>
+        <div class="conn-sub">По домашнему Wi-Fi · без интернета</div>
+      </div>
+    </div>
+
+    <h1 class="hero-title" id="heroTitle">Отправьте экспорт чата</h1>
+
+    <ol class="steps-list" id="stepsList">
+      <li class="step-item">
+        <span class="step-num" aria-hidden="true">1</span>
+        <p class="step-text">Нажмите кнопку внизу и выберите сохранённый <code>.zip</code> — он в «Файлах» на iPhone или в «Загрузках» на Android.</p>
+      </li>
+      <li class="step-item">
+        <span class="step-num" aria-hidden="true">2</span>
+        <p class="step-text">Можно выбрать несколько архивов сразу или <code>_chat.txt</code> вместе с фото и видео.</p>
+      </li>
+      <li class="step-item">
+        <span class="step-num" aria-hidden="true">3</span>
+        <p class="step-text">Дождитесь зелёной отметки — экспорт сразу окажется в архиве на компьютере.</p>
+      </li>
+    </ol>
+
+    <details class="guide-card">
       <summary>
         <span class="guide-summary-left">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="10"/>
             <path d="M12 16v-4"/>
             <path d="M12 8h.01"/>
           </svg>
           <span>Как экспортировать чат из WhatsApp (3 шага)</span>
         </span>
-        <svg class="guide-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg class="guide-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="m6 9 6 6 6-6"/>
         </svg>
       </summary>
@@ -547,21 +729,35 @@
           <ol class="guide-steps">
             <li>Откройте чат → нажмите на имя сверху → <strong>Экспорт чата</strong>.</li>
             <li>Выберите «Прикрепить медиафайлы» (или «Без медиа») → <strong>Сохранить в Файлы</strong>.</li>
-            <li>Нажмите кнопку ниже и выберите сохранённый файл <code>.zip</code>.</li>
+            <li>Нажмите кнопку внизу и выберите сохранённый файл <code>.zip</code>.</li>
           </ol>
         </div>
-        <div class="guide-platform" style="margin-top:0;">
+        <div class="guide-platform">
           <div class="guide-platform-title">Android</div>
           <ol class="guide-steps">
             <li>Откройте чат → нажмите <strong>⋮</strong> → <strong>Ещё</strong> → <strong>Экспорт чата</strong>.</li>
             <li>Сохраните экспорт в «Файлы» или «Загрузки».</li>
-            <li>Выберите <code>.zip</code> архив или сразу <code>_chat.txt</code> + фото/видео ниже.</li>
+            <li>Выберите <code>.zip</code> архив или сразу <code>_chat.txt</code> + фото/видео.</li>
           </ol>
         </div>
       </div>
     </details>
 
-    <section class="card upload-card" aria-label="Отправка файлов">
+    <section class="transfers-list" id="transfersList" aria-live="polite"></section>
+
+    <p class="done-note" id="doneNote" hidden>
+      Переписки уже в архиве на компьютере. Эту вкладку можно закрыть или отправить ещё файлы.
+    </p>
+
+    <div class="screen-hint" id="screenHint">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="5" y="2" width="14" height="20" rx="2" ry="2"/>
+        <line x1="12" y1="18" x2="12.01" y2="18"/>
+      </svg>
+      <span id="screenHintText">Не блокируйте экран и не закрывайте вкладку во время передачи файлов.</span>
+    </div>
+
+    <section class="upload-section" aria-label="Отправка файлов">
       <input
         id="fileInput"
         class="file-input-hidden"
@@ -570,33 +766,27 @@
         accept=".zip,.txt,.json,*/*"
       >
       <label for="fileInput" class="dropzone" id="dropzone">
-        <div class="dropzone-icon" aria-hidden="true">
-          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <span class="pick-cta">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
             <polyline points="17 8 12 3 7 8"/>
             <line x1="12" y1="3" x2="12" y2="15"/>
           </svg>
-        </div>
-        <span class="pick-cta">Выбрать архив (.zip) или файлы</span>
+          <span id="pickCtaText">Выбрать файл экспорта</span>
+        </span>
         <span class="dropzone-hint">
-          Подходит экспорт WhatsApp (.zip или .txt + медиа) и Telegram (.zip / result.json)
+          WhatsApp (.zip или _chat.txt + медиа) · Telegram (.zip / result.json)
         </span>
       </label>
 
-      <div class="screen-hint" id="screenHint">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="5" y="2" width="14" height="20" rx="2" ry="2"/>
-          <line x1="12" y1="18" x2="12.01" y2="18"/>
+      <p class="privacy-foot">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
         </svg>
-        <span id="screenHintText">Не выключайте экран во время передачи больших файлов</span>
-      </div>
+        <span>Файлы идут напрямую на компьютер по вашей сети. С этой страницы нельзя открыть ваш архив.</span>
+      </p>
     </section>
-
-    <section class="transfers-list" id="transfersList" aria-live="polite"></section>
-
-    <footer class="footer-note">
-      Чат БК • Локальный приём по Wi-Fi • Данные не выходят в интернет
-    </footer>
   </main>
 
   <script>
@@ -611,12 +801,17 @@
 
       const fileInput = document.getElementById("fileInput");
       const dropzone = document.getElementById("dropzone");
+      const pickCtaText = document.getElementById("pickCtaText");
+      const heroTitle = document.getElementById("heroTitle");
+      const stepsList = document.getElementById("stepsList");
+      const doneNote = document.getElementById("doneNote");
       const transfersList = document.getElementById("transfersList");
       const screenHint = document.getElementById("screenHint");
       const screenHintText = document.getElementById("screenHintText");
       const themeToggle = document.getElementById("themeToggle");
 
       let activeUploads = 0;
+      let completedUploads = 0;
       let wakeLockSentinel = null;
 
       function resolveBaseUrl() {
@@ -632,21 +827,33 @@
 
       const BASE_URL = resolveBaseUrl();
 
-      // Theme toggle (light/dark)
+      // Theme toggle (Porcelain light / Graphite dark with system default + localStorage)
+      try {
+        const savedTheme = window.localStorage && localStorage.getItem("chatbk_phone_theme");
+        if (savedTheme === "dark" || savedTheme === "light") {
+          document.documentElement.setAttribute("data-theme", savedTheme);
+        }
+      } catch (_) {}
+
       if (themeToggle) {
         themeToggle.addEventListener("click", function () {
           const root = document.documentElement;
           const current = root.getAttribute("data-theme");
+          let next = "dark";
           if (current === "dark") {
-            root.setAttribute("data-theme", "light");
+            next = "light";
           } else if (current === "light") {
-            root.setAttribute("data-theme", "dark");
+            next = "dark";
           } else {
             const prefersDark =
               window.matchMedia &&
               window.matchMedia("(prefers-color-scheme: dark)").matches;
-            root.setAttribute("data-theme", prefersDark ? "light" : "dark");
+            next = prefersDark ? "light" : "dark";
           }
+          root.setAttribute("data-theme", next);
+          try {
+            if (window.localStorage) localStorage.setItem("chatbk_phone_theme", next);
+          } catch (_) {}
         });
       }
 
@@ -666,6 +873,29 @@
         });
       }
 
+      function syncPageChrome() {
+        if (activeUploads > 0) {
+          heroTitle.textContent = "Отправьте экспорт чата";
+          stepsList.classList.add("is-compact");
+          doneNote.hidden = true;
+          dropzone.classList.remove("is-done-state");
+          screenHint.classList.add("is-active");
+        } else if (completedUploads > 0) {
+          heroTitle.textContent = "Готово, всё на компьютере";
+          stepsList.classList.add("is-compact");
+          doneNote.hidden = false;
+          dropzone.classList.add("is-done-state");
+          pickCtaText.textContent = "Отправить ещё";
+          screenHint.classList.remove("is-active");
+        } else {
+          heroTitle.textContent = "Отправьте экспорт чата";
+          doneNote.hidden = true;
+          dropzone.classList.remove("is-done-state");
+          pickCtaText.textContent = "Выбрать файл экспорта";
+          screenHint.classList.remove("is-active");
+        }
+      }
+
       async function acquireWakeLock() {
         try {
           if (
@@ -679,7 +909,7 @@
             });
             screenHint.classList.add("is-locked");
             screenHintText.textContent =
-              "Не выключайте экран во время передачи (экран удерживается активным)";
+              "Не закрывайте вкладку во время передачи — экран удерживается активным.";
           }
         } catch (_) {
           // Wake Lock may be unavailable over plain HTTP on some browsers — keep static hint
@@ -697,7 +927,7 @@
         }
         screenHint.classList.remove("is-locked");
         screenHintText.textContent =
-          "Не выключайте экран во время передачи больших файлов";
+          "Не блокируйте экран и не закрывайте вкладку во время передачи файлов.";
       }
 
       document.addEventListener("visibilitychange", function () {
@@ -714,6 +944,16 @@
           dropzone.classList.remove("is-busy");
           fileInput.disabled = false;
         }
+        syncPageChrome();
+      }
+
+      function createSvgIcon(pathsHtml, size) {
+        const span = document.createElement("span");
+        span.innerHTML =
+          '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          pathsHtml +
+          "</svg>";
+        return span;
       }
 
       function createTransferCard(title, totalBytes) {
@@ -723,23 +963,24 @@
         const head = document.createElement("div");
         head.className = "transfer-head";
 
+        const fileIcon = createSvgIcon(
+          '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 12h4"/><path d="M10 16h4"/>',
+          18
+        );
+        fileIcon.className = "transfer-file-icon";
+
         const nameEl = document.createElement("div");
         nameEl.className = "transfer-name";
         nameEl.textContent = title;
+        nameEl.title = title;
 
         const stageEl = document.createElement("span");
         stageEl.className = "transfer-stage";
-        stageEl.textContent = "Передача";
+        stageEl.textContent = "0%";
 
+        head.appendChild(fileIcon);
         head.appendChild(nameEl);
         head.appendChild(stageEl);
-
-        const track = document.createElement("div");
-        track.className = "progress-track";
-
-        const fill = document.createElement("div");
-        fill.className = "progress-fill";
-        track.appendChild(fill);
 
         const meta = document.createElement("div");
         meta.className = "transfer-meta";
@@ -748,18 +989,25 @@
         metaLeft.textContent = "0 Б из " + formatBytes(totalBytes);
 
         const metaRight = document.createElement("span");
-        metaRight.textContent = "0%";
+        metaRight.textContent = "Передача";
 
         meta.appendChild(metaLeft);
         meta.appendChild(metaRight);
+
+        const track = document.createElement("div");
+        track.className = "progress-track";
+
+        const fill = document.createElement("div");
+        fill.className = "progress-fill";
+        track.appendChild(fill);
 
         const summary = document.createElement("div");
         summary.className = "transfer-summary";
         summary.hidden = true;
 
         card.appendChild(head);
-        card.appendChild(track);
         card.appendChild(meta);
+        card.appendChild(track);
         card.appendChild(summary);
 
         transfersList.insertBefore(card, transfersList.firstChild);
@@ -769,23 +1017,28 @@
             const pct = Math.max(0, Math.min(100, Math.round(percent)));
             fill.style.width = pct + "%";
             if (leftText !== undefined) metaLeft.textContent = leftText;
-            if (rightText !== undefined) metaRight.textContent = rightText;
+            stageEl.textContent = rightText !== undefined ? rightText : (pct + "%");
+            metaRight.textContent = "Передача";
           },
           setImporting: function (message) {
             stageEl.textContent = "Импорт";
             stageEl.className = "transfer-stage";
+            track.classList.remove("is-hidden");
             fill.style.width = "100%";
             fill.className = "progress-fill is-importing";
             metaLeft.textContent = message || "Импортируем в архив на компьютере…";
             metaRight.textContent = "";
           },
           setDone: function (message) {
-            stageEl.textContent = "Готово";
+            completedUploads += 1;
             stageEl.className = "transfer-stage is-done";
+            stageEl.innerHTML =
+              '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-label="Отправлено"><path d="M20 6 9 17l-5-5"/></svg>';
             fill.style.width = "100%";
             fill.className = "progress-fill is-done";
-            metaLeft.textContent = "Передача и импорт завершены";
-            metaRight.textContent = "100%";
+            track.classList.add("is-hidden");
+            metaLeft.textContent = formatBytes(totalBytes) + " · готово";
+            metaRight.textContent = "";
             summary.hidden = false;
             summary.className = "transfer-summary is-done";
             summary.textContent = message;
@@ -794,6 +1047,7 @@
             stageEl.textContent = "Ошибка";
             stageEl.className = "transfer-stage is-error";
             fill.className = "progress-fill is-error";
+            metaRight.textContent = "";
             summary.hidden = false;
             summary.className = "transfer-summary is-error";
             summary.textContent = message;
@@ -1033,7 +1287,7 @@
                     (i + 1) +
                     "/" +
                     files.length +
-                    " • " +
+                    " · " +
                     formatBytes(overallSent) +
                     " из " +
                     formatBytes(totalBytes);

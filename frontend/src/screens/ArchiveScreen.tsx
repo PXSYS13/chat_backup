@@ -1,0 +1,457 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Archive as ArchiveIcon,
+  BarChart3,
+  CalendarDays,
+  ChevronDown,
+  ChevronLeft,
+  ChevronUp,
+  Search,
+  X,
+} from 'lucide-react'
+import { api } from '../api'
+import type { ChatSummary, SearchHit, Section } from '../types'
+import {
+  formatMessagesCount,
+  formatShortDate,
+  initialsForTitle,
+  normalizeRu,
+  sourceKindFromChat,
+} from '../utils'
+import { Avatar, EmptyArchive, SourceMark } from '../components/Parts'
+import { DateJump } from '../components/DateJump'
+import { VirtualTimeline, type VirtualTimelineHandle } from '../components/VirtualTimeline'
+import type { LightboxEntry } from '../components/Lightbox'
+
+type OpenPanel = 'none' | 'find' | 'date'
+type SourceFilter = 'all' | 'whatsapp' | 'telegram' | 'merged'
+
+export function ArchiveScreen({
+  chats,
+  activeTargetId,
+  jumpRequest,
+  onSelectChat,
+  onNavigate,
+  onOpenStats,
+  onOpenExport,
+  onOpenGuide,
+  onToggleFavorite,
+  onOpenLightbox,
+}: {
+  chats: ChatSummary[]
+  activeTargetId: string | null
+  jumpRequest: { targetId: string; msgId: number; seq: number } | null
+  onSelectChat: (targetId: string) => void
+  onNavigate: (s: Section) => void
+  onOpenStats: (targetId: string) => void
+  onOpenExport: (targetId: string) => void
+  onOpenGuide: () => void
+  onToggleFavorite: (msgId: number, currentFav: boolean) => Promise<void>
+  onOpenLightbox: (entry: LightboxEntry) => void
+}) {
+  const [filterQuery, setFilterQuery] = useState('')
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all')
+  const [showListMobile, setShowListMobile] = useState(false)
+  const [openPanel, setOpenPanel] = useState<OpenPanel>('none')
+
+  // In-chat quick find state
+  const [findQuery, setFindQuery] = useState('')
+  const [findHits, setFindHits] = useState<SearchHit[]>([])
+  const [findTotal, setFindTotal] = useState(0)
+  const [findIndex, setFindIndex] = useState(0)
+  const [findLoading, setFindLoading] = useState(false)
+
+  const timelineRef = useRef<VirtualTimelineHandle | null>(null)
+  const dateBtnWrapRef = useRef<HTMLDivElement | null>(null)
+
+  const filteredChats = useMemo(() => {
+    const q = normalizeRu(filterQuery)
+    return chats.filter((c) => {
+      if (sourceFilter !== 'all') {
+        const sk = sourceKindFromChat(c)
+        if (sk !== sourceFilter) return false
+      }
+      if (!q) return true
+      return normalizeRu(c.title).includes(q)
+    })
+  }, [chats, filterQuery, sourceFilter])
+
+  const activeChat = useMemo(() => {
+    if (activeTargetId) {
+      const found = chats.find((c) => c.target_id === activeTargetId)
+      if (found) return found
+    }
+    return chats[0] || null
+  }, [chats, activeTargetId])
+
+  // Close DateJump when clicking outside
+  useEffect(() => {
+    if (openPanel !== 'date') return
+    const onDown = (e: MouseEvent) => {
+      if (dateBtnWrapRef.current && !dateBtnWrapRef.current.contains(e.target as Node)) {
+        setOpenPanel('none')
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenPanel('none')
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [openPanel])
+
+  // Ctrl+F opens in-chat search bar
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && activeChat) {
+        e.preventDefault()
+        setOpenPanel('find')
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [activeChat])
+
+  // Run in-chat quick find when findQuery changes
+  useEffect(() => {
+    if (openPanel !== 'find' || !activeChat) return
+    const q = findQuery.trim()
+    if (!q) {
+      setFindHits([])
+      setFindTotal(0)
+      setFindIndex(0)
+      return
+    }
+    const ctrl = new AbortController()
+    const timer = window.setTimeout(async () => {
+      setFindLoading(true)
+      try {
+        const res = await api.search(
+          { q, target_id: activeChat.target_id, limit: 50 },
+          ctrl.signal,
+        )
+        setFindHits(res.items || [])
+        setFindTotal(res.total || 0)
+        setFindIndex(0)
+        if (res.items && res.items.length > 0) {
+          timelineRef.current?.jumpToMessage(res.items[0].msg_id)
+        }
+      } catch (err) {
+        if ((err as Error).name !== 'AbortError') {
+          setFindHits([])
+          setFindTotal(0)
+        }
+      } finally {
+        setFindLoading(false)
+      }
+    }, 240)
+    return () => {
+      window.clearTimeout(timer)
+      ctrl.abort()
+    }
+  }, [findQuery, openPanel, activeChat])
+
+  // Reset quick find on chat change
+  useEffect(() => {
+    setOpenPanel('none')
+    setFindQuery('')
+    setFindHits([])
+    setFindTotal(0)
+    setFindIndex(0)
+  }, [activeChat?.target_id])
+
+  if (chats.length === 0 || !activeChat) {
+    return <EmptyArchive onNavigate={onNavigate} onOpenGuide={onOpenGuide} />
+  }
+
+  const activeSourceKind = sourceKindFromChat(activeChat)
+  const activeJump =
+    jumpRequest && jumpRequest.targetId === activeChat.target_id ? jumpRequest : null
+
+  const findTerms =
+    openPanel === 'find' && findQuery.trim()
+      ? findQuery.trim().split(/\s+/).filter(Boolean)
+      : undefined
+  const currentFindHit =
+    openPanel === 'find' && findHits.length > 0 ? findHits[findIndex] ?? null : null
+
+  function stepFind(delta: number) {
+    if (findHits.length === 0) return
+    const next = (findIndex + delta + findHits.length) % findHits.length
+    setFindIndex(next)
+    timelineRef.current?.jumpToMessage(findHits[next].msg_id)
+  }
+
+  async function handleToggleFav(msgId: number, currentFav: boolean) {
+    timelineRef.current?.setMessageFavorite(msgId, !currentFav)
+    try {
+      await onToggleFavorite(msgId, currentFav)
+    } catch {
+      timelineRef.current?.setMessageFavorite(msgId, currentFav)
+    }
+  }
+
+  return (
+    <div className="relative flex min-h-0 flex-1">
+      {/* Список переписок */}
+      <section
+        aria-label="Список переписок"
+        className={`${
+          showListMobile ? 'flex' : 'hidden'
+        } absolute inset-0 z-20 w-full flex-col bg-paper lg:static lg:flex lg:w-[300px] lg:shrink-0 lg:border-r lg:border-rule`}
+      >
+        <div className="px-5 pt-6 pb-3">
+          <div className="flex items-baseline justify-between">
+            <h2 className="font-serif text-[20px] font-medium">Переписки</h2>
+            <span className="text-[12px] text-ink-3">{filteredChats.length}</span>
+          </div>
+
+          <label className="mt-3 flex h-9 items-center gap-2 rounded-lg bg-sheet-2 px-3 text-ink-3">
+            <Search size={15} strokeWidth={1.8} />
+            <input
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder="Найти по имени"
+              aria-label="Найти переписку по имени"
+              className="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink outline-none placeholder:text-ink-3"
+            />
+            {filterQuery && (
+              <button
+                type="button"
+                aria-label="Очистить фильтр"
+                onClick={() => setFilterQuery('')}
+                className="cursor-pointer text-ink-3 hover:text-ink"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </label>
+
+          {/* Фильтр по источнику */}
+          <div className="mt-2.5 flex gap-1 text-[11.5px]">
+            {(
+              [
+                { id: 'all', label: 'Все' },
+                { id: 'whatsapp', label: 'WA' },
+                { id: 'telegram', label: 'TG' },
+                { id: 'merged', label: 'Склеенные' },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setSourceFilter(f.id)}
+                className={`cursor-pointer rounded-md px-2 py-1 transition-colors ${
+                  sourceFilter === f.id
+                    ? 'bg-sheet font-medium text-ink shadow-[0_0_0_1px_var(--rule)]'
+                    : 'text-ink-3 hover:text-ink'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <ul className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+          {filteredChats.length === 0 ? (
+            <li className="px-3 py-8 text-center text-[13px] text-ink-3">
+              Переписки по фильтру не найдены
+            </li>
+          ) : (
+            filteredChats.map((c, i) => {
+              const isActive = c.target_id === activeChat.target_id
+              const sk = sourceKindFromChat(c)
+              return (
+                <li key={c.target_id}>
+                  <button
+                    type="button"
+                    data-chat-id={c.target_id}
+                    onClick={() => {
+                      onSelectChat(c.target_id)
+                      setShowListMobile(false)
+                    }}
+                    className={`flex w-full cursor-pointer gap-3 rounded-lg px-3 py-2.5 text-left transition-colors duration-150 ${
+                      isActive ? 'bg-sheet shadow-[0_1px_0_var(--rule)]' : 'hover:bg-sheet/60'
+                    }`}
+                  >
+                    <Avatar initials={initialsForTitle(c.title)} size={38} tone={i} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline gap-2">
+                        <span className="truncate text-[14px] font-medium">{c.title}</span>
+                        <span className="ml-auto shrink-0 text-[11.5px] text-ink-3">
+                          {formatShortDate(c.last_timestamp_utc)}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 truncate text-[12.5px] text-ink-2">
+                        {c.last_preview || formatMessagesCount(c.message_count)}
+                      </div>
+                      <SourceMark source={sk} className="mt-1 block" />
+                    </div>
+                  </button>
+                </li>
+              )
+            })
+          )}
+        </ul>
+      </section>
+
+      {/* Лента активной переписки */}
+      <section className="relative flex min-w-0 flex-1 flex-col">
+        <header className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-rule px-4 py-4 sm:px-8">
+          <button
+            type="button"
+            onClick={() => setShowListMobile(true)}
+            aria-label="Все переписки"
+            className="-ml-1 grid size-9 shrink-0 cursor-pointer place-items-center rounded-full text-ink-2 hover:bg-sheet-2 lg:hidden"
+          >
+            <ChevronLeft size={20} />
+          </button>
+
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate font-serif text-[24px] leading-tight font-medium">
+              {activeChat.title}
+            </h1>
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[12.5px] text-ink-3">
+              <span>{formatMessagesCount(activeChat.message_count)}</span>
+              {activeChat.last_timestamp_utc && (
+                <>
+                  <span>·</span>
+                  <span>до {formatShortDate(activeChat.last_timestamp_utc)}</span>
+                </>
+              )}
+              <span>·</span>
+              <SourceMark source={activeSourceKind} />
+            </div>
+          </div>
+
+          <div ref={dateBtnWrapRef} className="relative flex items-center gap-1">
+            <HeadBtn
+              label="Найти в переписке"
+              on={openPanel === 'find'}
+              onClick={() => setOpenPanel((p) => (p === 'find' ? 'none' : 'find'))}
+            >
+              <Search size={16} strokeWidth={1.8} />
+            </HeadBtn>
+            <HeadBtn
+              label="Перейти к дате"
+              testId="btn-date-jump"
+              on={openPanel === 'date'}
+              onClick={() => setOpenPanel((p) => (p === 'date' ? 'none' : 'date'))}
+            >
+              <CalendarDays size={16} strokeWidth={1.8} />
+            </HeadBtn>
+            <HeadBtn label="Статистика" onClick={() => onOpenStats(activeChat.target_id)}>
+              <BarChart3 size={16} strokeWidth={1.8} />
+            </HeadBtn>
+            <HeadBtn label="Экспорт" onClick={() => onOpenExport(activeChat.target_id)}>
+              <ArchiveIcon size={16} strokeWidth={1.8} />
+            </HeadBtn>
+
+            {openPanel === 'date' && (
+              <div className="absolute top-11 right-0 z-30">
+                <DateJump
+                  targetId={activeChat.target_id}
+                  onJumpToMsg={(msgId) => timelineRef.current?.jumpToMessage(msgId)}
+                  onClose={() => setOpenPanel('none')}
+                />
+              </div>
+            )}
+          </div>
+        </header>
+
+        {openPanel === 'find' && (
+          <div className="flex items-center gap-2 border-b border-rule bg-sheet px-4 py-2 sm:px-8">
+            <Search size={15} className="shrink-0 text-ink-3" />
+            <input
+              autoFocus
+              value={findQuery}
+              onChange={(e) => setFindQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  stepFind(e.shiftKey ? -1 : 1)
+                } else if (e.key === 'Escape') {
+                  setOpenPanel('none')
+                }
+              }}
+              placeholder="Найти в переписке (ё = е)…"
+              aria-label="Найти в переписке"
+              className="min-w-0 flex-1 bg-transparent text-[14px] text-ink outline-none placeholder:text-ink-3"
+            />
+            {findQuery.trim() && (
+              <span className="text-[12.5px] whitespace-nowrap text-ink-3">
+                {findLoading
+                  ? 'Поиск…'
+                  : findHits.length > 0
+                    ? `${findIndex + 1} из ${findTotal}`
+                    : 'Не найдено'}
+              </span>
+            )}
+            <HeadBtn label="Предыдущее" onClick={() => stepFind(-1)}>
+              <ChevronUp size={16} />
+            </HeadBtn>
+            <HeadBtn label="Следующее" onClick={() => stepFind(1)}>
+              <ChevronDown size={16} />
+            </HeadBtn>
+            <HeadBtn label="Закрыть поиск" onClick={() => setOpenPanel('none')}>
+              <X size={16} />
+            </HeadBtn>
+          </div>
+        )}
+
+        <VirtualTimeline
+          ref={timelineRef}
+          targetId={activeChat.target_id}
+          expectedCount={activeChat.message_count}
+          isMerged={activeChat.kind === 'group'}
+          chatTitle={activeChat.title}
+          initialJumpMsgId={activeJump?.msgId ?? null}
+          initialJumpSeq={activeJump?.seq}
+          highlightTerms={findTerms}
+          currentFindMsgId={currentFindHit?.msg_id ?? null}
+          onToggleFavorite={(id, fav) => void handleToggleFav(id, fav)}
+          onOpenLightbox={(entry) =>
+            onOpenLightbox({
+              ...entry,
+              targetId: activeChat.target_id,
+            })
+          }
+        />
+      </section>
+    </div>
+  )
+}
+
+function HeadBtn({
+  label,
+  testId,
+  on,
+  onClick,
+  children,
+}: {
+  label: string
+  testId?: string
+  on?: boolean
+  onClick?: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      aria-label={label}
+      title={label}
+      aria-pressed={on}
+      onClick={onClick}
+      className={`grid size-9 shrink-0 cursor-pointer place-items-center rounded-lg transition-colors duration-150 ${
+        on ? 'bg-accent-soft text-accent' : 'text-ink-2 hover:bg-sheet-2 hover:text-ink'
+      }`}
+    >
+      {children}
+    </button>
+  )
+}
