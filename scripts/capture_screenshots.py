@@ -1,10 +1,12 @@
 """Automated high-DPI screenshot & visual asset generator for «Чат БК».
 
-Seeds a realistic, synthetic Russian demo dataset (zero real personal data)
-through the real WhatsAppParser, TelegramParser, ArchiveDB, MediaStore,
-merge_chats, export_portable_archive, PhoneTransferManager, and ChatBKServer,
-then captures crisp screenshots of every UI view via Playwright Chromium,
-renders schematic export guide cards, and composes docs/social-preview.png.
+Seeds a realistic, synthetic Russian multi-platform demo dataset (zero real
+personal data) through the real parsers (WhatsApp, Telegram, VK, Discord,
+Instagram, Viber, custom CSV), ArchiveDB, MediaStore, merge_chats,
+export_portable_archive, PhoneTransferManager, SyncScheduler, VaultBackupManager,
+and ChatBKServer, then captures crisp screenshots of every UI view (including
+«Подключения и автобэкап») via Playwright Chromium, renders schematic export
+guide cards, and composes docs/social-preview.png.
 
 Usage:
     python scripts/capture_screenshots.py
@@ -18,10 +20,12 @@ import json
 import math
 import os
 import random
+import socket
 import struct
 import sys
 import tempfile
 import time
+import urllib.request
 import wave
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -903,11 +907,147 @@ def build_and_seed_demo_data(server: ChatBKServer, staging_dir: Path) -> dict[st
         encoding="utf-8",
     )
 
-    # Import all four real exports via real import_export()
+    # ------------------------------------------------------------------
+    # Export 5..8: Multi-platform synthetic exports (VK, Discord, Instagram, Custom ICQ CSV)
+    # ------------------------------------------------------------------
+    # VK (CP1251 HTML archive)
+    vk_dir = exports_dir / "vk_export"
+    vk_peer = vk_dir / "messages" / "104200"
+    vk_peer.mkdir(parents=True, exist_ok=True)
+    vk_index = (
+        '<!DOCTYPE html><html><head><meta charset="windows-1251"><title>VK</title></head>'
+        '<body><div class="item"><a href="104200/messages0.html">Иван (ВКонтакте)</a></div></body></html>'
+    )
+    vk_page = (
+        '<!DOCTYPE html><html><head><meta charset="windows-1251"><title>VK — Иван</title></head><body>'
+        '<div class="item"><div class="message">'
+        '<div class="message__header"><a href="https://vk.com/id104200">Иван Петров</a>, 18 апр 2026 в 18:10:00</div>'
+        '<div>Скинул трек веломаршрута вокруг озера — 34 км по сосновому лесу!</div></div></div>'
+        '<div class="item"><div class="message">'
+        '<div class="message__header">Вы, 18 апр 2026 в 18:15:00</div>'
+        '<div>Супер, добавил маршрут в общий план на майские!</div></div></div>'
+        '<div class="item"><div class="message">'
+        '<div class="message__header"><a href="https://vk.com/id104200">Иван Петров</a>, 10 апр 2026 в 12:00:00</div>'
+        '<div>Проверь, пожалуйста, не забыли ли фонарики и ёлочные гирлянды на дачу.</div></div></div>'
+        '</body></html>'
+    )
+    (vk_dir / "messages" / "index-messages.html").write_bytes(vk_index.encode("cp1251"))
+    (vk_peer / "messages0.html").write_bytes(vk_page.encode("cp1251"))
+
+    # Discord (DiscordChatExporter JSON)
+    dc_dir = exports_dir / "discord_export"
+    dc_dir.mkdir(parents=True, exist_ok=True)
+    dc_json_path = dc_dir / "studio_release.json"
+    dc_json_path.write_text(
+        json.dumps(
+            {
+                "guild": {"id": "9010", "name": "Инди-студия"},
+                "channel": {"id": "9011", "name": "релиз", "type": "GuildTextChat"},
+                "messages": [
+                    {
+                        "id": "dc_101",
+                        "type": "Default",
+                        "timestamp": "2026-04-19T14:20:00+00:00",
+                        "author": {"id": "u1", "name": "artem", "nickname": "Артём"},
+                        "content": "Обновили тему «Фарфор и Графит» и проверили офлайн-сборку.",
+                        "reactions": [{"emoji": {"name": "🔥"}, "count": 4}],
+                    },
+                    {
+                        "id": "dc_102",
+                        "type": "Reply",
+                        "timestamp": "2026-04-21T16:40:00+00:00",
+                        "author": {"id": "u2", "name": "kate", "nickname": "Екатерина"},
+                        "content": "Отлично, можно собирать релизные пакеты под Windows, macOS и Linux!",
+                        "reference": {"messageId": "dc_101"},
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    # Instagram (Meta JSON ZIP with latin1->utf8 mojibake)
+    def _meta_moji(s: str) -> str:
+        return s.encode("utf-8").decode("latin-1")
+
+    ig_zip = exports_dir / "instagram_anna.zip"
+    ig_payload = {
+        "participants": [{"name": _meta_moji("Анна")}, {"name": _meta_moji("Дмитрий")}],
+        "title": _meta_moji("Анна — фотопрогулки"),
+        "thread_path": "inbox/anna_photo_1",
+        "messages": [
+            {
+                "sender_name": _meta_moji("Анна"),
+                "timestamp_ms": int(datetime(2026, 4, 22, 16, 10, tzinfo=timezone.utc).timestamp() * 1000),
+                "content": _meta_moji("Прислала серию снимков заката над озером — идеально для семейного альбома!"),
+                "photos": [{"uri": "your_instagram_activity/messages/inbox/anna_photo_1/photos/sunset.jpg"}],
+                "reactions": [{"reaction": _meta_moji("❤️"), "actor": _meta_moji("Дмитрий")}],
+            },
+            {
+                "sender_name": _meta_moji("Дмитрий"),
+                "timestamp_ms": int(datetime(2026, 4, 20, 12, 30, tzinfo=timezone.utc).timestamp() * 1000),
+                "content": _meta_moji("Спасибо! Сохраню кадры в локальный архив Чат БК."),
+            },
+        ],
+    }
+    with zipfile.ZipFile(ig_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("your_instagram_activity/messages/inbox/anna_photo_1/message_1.json", json.dumps(ig_payload))
+        zf.write(morning_img, arcname="your_instagram_activity/messages/inbox/anna_photo_1/photos/sunset.jpg")
+
+    # Custom platform (custom:icq) + mapped CSV
+    server.db.upsert_custom_platform(
+        slug="custom:icq",
+        display_name="ICQ",
+        short_label="ICQ",
+        color_light="#2d7d46",
+        color_dark="#5fc27b",
+        category="messenger",
+    )
+    icq_csv = exports_dir / "icq_archive.csv"
+    icq_csv.write_text(
+        "sent_at,sender,body,dialog\n"
+        '2025-11-12 20:15:00,Старый друг,"О-оу! Нашёл старую выгрузку переписок из 2000-х.",Архив ICQ\n'
+        '2025-11-12 20:19:00,Дмитрий,"Импортировал через маппер CSV в Чат БК — всё читается отлично!",Архив ICQ\n',
+        encoding="utf-8",
+    )
+
+    # Watched folder containing a Viber CSV (imported via live folder_watch sync!)
+    watch_dir = staging_dir / "watched_cloud_exports"
+    watch_dir.mkdir(parents=True, exist_ok=True)
+    (watch_dir / "Олег_Viber.csv").write_text(
+        'Date,Time,Sender,Message\n'
+        '20/04/2026,11:20:00,Олег,"Подхватил экспорт Viber автоматически из папки Яндекс Диска!"\n'
+        '20/04/2026,11:24:00,Дмитрий,"Очень удобно — свежие чаты попадают в архив сами."\n',
+        encoding="utf-8",
+    )
+    vault_dir = staging_dir / "vault_backup"
+    vault_dir.mkdir(parents=True, exist_ok=True)
+
+    # Import all exports via real import_export()
     res_wa_family = import_export(server.db, server.media_store, wa_family_zip)
     res_wa_mama = import_export(server.db, server.media_store, wa_mama_zip)
     res_wa_alex = import_export(server.db, server.media_store, wa_alex_txt)
     res_tg = import_export(server.db, server.media_store, tg_dir)
+    import_export(server.db, server.media_store, vk_dir)
+    import_export(server.db, server.media_store, dc_json_path)
+    import_export(server.db, server.media_store, ig_zip)
+    import_export(
+        server.db,
+        server.media_store,
+        icq_csv,
+        source_hint="generic",
+        options={
+            "custom_source": "custom:icq",
+            "csv_mapping": {
+                "date": "sent_at",
+                "author": "sender",
+                "text": "body",
+                "chat": "dialog",
+                "source_slug": "custom:icq",
+            },
+        },
+    )
 
     wa_family_id = res_wa_family["chat_ids"][0]
     tg_family_id = res_tg["chat_ids"][0]
@@ -929,6 +1069,13 @@ def build_and_seed_demo_data(server: ChatBKServer, staging_dir: Path) -> dict[st
         ],
     )
 
+    # Seed Favorite Collection «Дача» with 2 memorable messages
+    coll = server.db.create_favorite_collection("Дача")
+    family_msgs = server.db.get_messages(f"g:{merged_gid}", limit=100)["messages"]
+    if len(family_msgs) >= 2:
+        server.db.add_favorite(family_msgs[-2]["id"], note="Вечер у костра на даче", collection_id=coll["id"])
+        server.db.add_favorite(family_msgs[-1]["id"], note="Голосование по маршруту", collection_id=coll["id"])
+
     # Export real portable offline HTML archive to a temporary folder for chatbk-portable.png
     portable_dir = staging_dir / "portable_archive"
     export_portable_archive(server.db, server.media_store, portable_dir, as_zip=False)
@@ -939,7 +1086,83 @@ def build_and_seed_demo_data(server: ChatBKServer, staging_dir: Path) -> dict[st
         "wa_mama_id": res_wa_mama["chat_ids"][0],
         "wa_alex_id": res_wa_alex["chat_ids"][0],
         "portable_index": portable_dir / "index.html",
+        "watch_dir": watch_dir,
+        "vault_dir": vault_dir,
     }
+
+
+def _api_post(base_url: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    data = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url}{path}",
+        data=data,
+        headers={"Content-Type": "application/json; charset=utf-8"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def seed_live_connections_and_vault(server: ChatBKServer, demo_meta: dict[str, Any]) -> None:
+    """Seed realistic synthetic connections & vault backup via live HTTP API (zero real secrets)."""
+    url = server.url
+    fw = _api_post(
+        url,
+        "/api/connections",
+        {
+            "platform": "generic",
+            "connector_type": "folder_watch",
+            "name": "Папка экспортов (Яндекс Диск)",
+            "enabled": True,
+            "schedule_minutes": 60,
+            "config": {"watch_dir": str(demo_meta["watch_dir"]), "recursive": True},
+        },
+    )
+    fw_id = fw["connection"]["id"]
+    _api_post(url, f"/api/connections/{fw_id}/sync")
+
+    _api_post(
+        url,
+        "/api/connections",
+        {
+            "platform": "telegram",
+            "connector_type": "telegram_bot",
+            "name": "Telegram-бот · Семейный канал",
+            "enabled": False,
+            "schedule_minutes": 60,
+            "config": {"download_media": True},
+            "secrets": {"bot_token": "DEMO_TG_BOT_PLACEHOLDER_TOKEN_9012"},
+        },
+    )
+    _api_post(
+        url,
+        "/api/connections",
+        {
+            "platform": "discord",
+            "connector_type": "discord_bot",
+            "name": "Discord · Инди-студия (#релиз)",
+            "enabled": False,
+            "schedule_minutes": 360,
+            "config": {"channel_ids": "9011002200334455", "download_media": True},
+            "secrets": {"bot_token": "DEMO_DISCORD_PLACEHOLDER_TOKEN_4821"},
+        },
+    )
+
+    vt = _api_post(
+        url,
+        "/api/vault/targets",
+        {
+            "name": "Внешний диск D: (Копия архива)",
+            "dest_dir": str(demo_meta["vault_dir"]),
+            "enabled": True,
+            "schedule_minutes": 1440,
+            "include_media": True,
+            "keep_snapshots": 5,
+        },
+    )
+    vt_id = vt["target"]["id"]
+    _api_post(url, f"/api/vault/targets/{vt_id}/run")
+    server.scheduler.wait_idle(timeout=15.0)
 
 
 # =============================================================================
@@ -970,7 +1193,7 @@ def _wait_ui_ready(page: Page) -> None:
 
 
 def _sanitize_datadir_in_routes(context: Any) -> None:
-    """Mask temp folder path in /api/status and /api/home so host username never appears in screenshots."""
+    """Mask temp folder paths in API responses so host username never appears in screenshots."""
 
     def _mask_json(route: Any) -> None:
         resp = route.fetch()
@@ -981,6 +1204,13 @@ def _sanitize_datadir_in_routes(context: Any) -> None:
                     data["data_dir"] = "~/.chat_backup"
                 if isinstance(data.get("summary"), dict) and "data_dir" in data["summary"]:
                     data["summary"]["data_dir"] = "~/.chat_backup"
+                for conn in data.get("connections") or []:
+                    if isinstance(conn, dict) and isinstance(conn.get("config"), dict):
+                        if "watch_dir" in conn["config"]:
+                            conn["config"]["watch_dir"] = r"D:\YandexDisk\ChatExports"
+                for tgt in data.get("targets") or []:
+                    if isinstance(tgt, dict) and "dest_dir" in tgt:
+                        tgt["dest_dir"] = r"D:\Backups\ChatBK_Vault"
             route.fulfill(
                 status=resp.status,
                 headers=resp.headers,
@@ -991,6 +1221,8 @@ def _sanitize_datadir_in_routes(context: Any) -> None:
 
     context.route("**/api/status", _mask_json)
     context.route("**/api/home", _mask_json)
+    context.route("**/api/connections", _mask_json)
+    context.route("**/api/vault/targets", _mask_json)
 
 
 def _hide_floating_date_and_toasts(page: Page) -> None:
@@ -1125,10 +1357,23 @@ def capture_app_screenshots(
     page.wait_for_timeout(180)
     _hide_floating_date_and_toasts(page)
 
-    # 6. Merge Screen (auto-suggested WA+TG pair + checkboxes + populated author alias table!)
+    # 6. Connections & Auto-Backup Hub (DPAPI badge, Folder Watch, Bot connectors, 4 sub-tabs)
+    page.click('[data-nav="connections"]')
+    page.wait_for_selector("h1:has-text('Подключения и автобэкап')", timeout=10000)
+    page.wait_for_selector("text=Папка экспортов", timeout=10000)
+    _wait_ui_ready(page)
+    _hide_floating_date_and_toasts(page)
+    page.screenshot(path=str(SCREENSHOTS_DIR / "chatbk-connections.png"))
+    print("Captured: docs/screenshots/chatbk-connections.png")
+
+    # 7. Merge Screen (auto-suggested WA+TG pair + proportional SpanBar + author alias table!)
     page.click('[data-nav="merge"]')
     page.wait_for_selector("button:has-text('Выбрать эту пару')", timeout=10000)
-    page.locator("button:has-text('Выбрать эту пару')").first.click()
+    mama_sug = page.locator("div:has-text('Мамуля') button:has-text('Выбрать эту пару')")
+    if mama_sug.count() > 0:
+        mama_sug.last.click()
+    else:
+        page.locator("button:has-text('Выбрать эту пару')").first.click()
     page.wait_for_selector("table tbody tr", timeout=10000)
     # Populate clean canonical aliases and merged title via React-friendly fill()
     mama_input = page.locator('input[aria-label="Отображать Мама (Елена) как"]')
@@ -1147,17 +1392,15 @@ def capture_app_screenshots(
     page.screenshot(path=str(SCREENSHOTS_DIR / "chatbk-merge.png"))
     print("Captured: docs/screenshots/chatbk-merge.png")
 
-    # 7. Stats Screen (family merged chat: story headline, KPIs, daily chart, authors, hourly/weekday)
+    # 8. Stats Screen (All Archive view showcasing multi-platform «По платформам» breakdown + charts)
     page.click('[data-nav="stats"]')
-    page.wait_for_selector('[data-testid="stats-chat-select"]', timeout=10000)
-    page.select_option('[data-testid="stats-chat-select"]', family_tid)
-    page.wait_for_selector("h2:has-text('Кто пишет')", timeout=10000)
+    page.wait_for_selector('[data-testid="stats-by-source"]', timeout=10000)
     _wait_ui_ready(page)
     _hide_floating_date_and_toasts(page)
     page.screenshot(path=str(SCREENSHOTS_DIR / "chatbk-stats.png"))
     print("Captured: docs/screenshots/chatbk-stats.png")
 
-    # 8. Export Screen (Portable Offline Archive + folder structure preview + Single Chat PDF / TXT / CSV)
+    # 9. Export Screen (Portable Offline Archive + folder structure preview + Single Chat PDF / TXT / CSV)
     page.click('[data-nav="export"]')
     page.wait_for_selector("h2:has-text('Портативный архив')", timeout=10000)
     _wait_ui_ready(page)
@@ -1591,14 +1834,14 @@ def render_guide_cards(browser: Browser) -> None:
             </svg>""",
         },
         {
-            "title": "Формат: JSON (не HTML!)",
-            "desc": "Обязательно выберите формат <strong>Машиночитаемый JSON</strong> — именно он создаёт файл <code>result.json</code>.",
+            "title": "Формат: JSON (рекомендуется)",
+            "desc": "Выберите <strong>Машиночитаемый JSON</strong> (<code>result.json</code> — сохраняет все реакции и метаданные; HTML-экспорт чата тоже поддерживается).",
             "svg": """<svg viewBox="0 0 220 180" fill="none">
               <rect x="16" y="18" width="188" height="144" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.8"/>
               <text x="30" y="44" fill="#0f172a" font-size="12" font-weight="700">Формат экспорта:</text>
               <rect x="28" y="58" width="164" height="36" rx="9" fill="#f8fafc" stroke="#e2e8f0"/>
               <circle cx="46" cy="76" r="7" stroke="#94a3b8" stroke-width="1.8"/>
-              <text x="62" y="80" fill="#94a3b8" font-size="11.5" text-decoration="line-through">Читаемый HTML</text>
+              <text x="62" y="80" fill="#64748b" font-size="11">Читаемый HTML</text>
               <rect x="28" y="104" width="164" height="42" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="2.2"/>
               <circle cx="46" cy="125" r="7" fill="#2563eb"/>
               <circle cx="46" cy="125" r="3" fill="#ffffff"/>
@@ -1815,22 +2058,22 @@ def render_social_preview(browser: Browser) -> None:
     </div>
 
     <p class="subtitle">
-      Локальный офлайн-архив переписок <strong>WhatsApp</strong> и <strong>Telegram</strong> с поиском
+      Локальный архив и автобэкап переписок <strong>12+ соцсетей и мессенджеров</strong>
     </p>
 
     <div class="badges-grid">
       <div class="badge-pill"><span class="b-dot b-blue"></span><span>Windows · macOS · Linux</span></div>
-      <div class="badge-pill"><span class="b-dot b-green"></span><span>Только на этом компьютере</span></div>
-      <div class="badge-pill"><span class="b-dot b-rose"></span><span>QR-загрузка с телефона</span></div>
+      <div class="badge-pill"><span class="b-dot b-green"></span><span>Локально · DPAPI-защита</span></div>
+      <div class="badge-pill"><span class="b-dot b-rose"></span><span>Автобэкап и QR-передача</span></div>
       <div class="badge-pill"><span class="b-dot b-amber"></span><span>MIT Open Source</span></div>
     </div>
 
     <div class="meta-line">
-      <span>Склейка WA + TG</span>
+      <span>WA · TG · VK · Discord · IG</span>
       <span>•</span>
       <span>Поиск (ё = е)</span>
       <span>•</span>
-      <span>Избранное, медиа и PDF / HTML</span>
+      <span>PDF-книга и HTML file://</span>
     </div>
   </div>
 
@@ -1875,7 +2118,9 @@ def main() -> int:
     # Monkeypatch LAN discovery during screenshot capture so QR modal shows clean RFC 1918
     # example IP (192.168.1.42) instead of host-specific adapter names or network topology.
     orig_list_lan = phone_transfer_mod.list_lan_addresses
+    orig_gethostname = socket.gethostname
     phone_transfer_mod.list_lan_addresses = lambda: [dict(item) for item in DEMO_INTERFACES]
+    socket.gethostname = lambda: "Домашний ПК"
 
     try:
         with tempfile.TemporaryDirectory(prefix="chatbk_screenshots_") as tmp_str:
@@ -1888,6 +2133,7 @@ def main() -> int:
                 demo_meta = build_and_seed_demo_data(server, staging_dir)
                 server.start_background()
                 time.sleep(0.15)
+                seed_live_connections_and_vault(server, demo_meta)
 
                 with sync_playwright() as p:
                     browser = p.chromium.launch(headless=True)
@@ -1899,12 +2145,14 @@ def main() -> int:
                         browser.close()
     finally:
         phone_transfer_mod.list_lan_addresses = orig_list_lan
+        socket.gethostname = orig_gethostname
 
     # Report generated file sizes & dimensions
     expected = [
         SCREENSHOTS_DIR / "chatbk-main-light.png",
         SCREENSHOTS_DIR / "chatbk-main-dark.png",
         SCREENSHOTS_DIR / "chatbk-import.png",
+        SCREENSHOTS_DIR / "chatbk-connections.png",
         SCREENSHOTS_DIR / "chatbk-phone-qr.png",
         SCREENSHOTS_DIR / "chatbk-phone-mobile.png",
         SCREENSHOTS_DIR / "chatbk-search.png",

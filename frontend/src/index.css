@@ -39,6 +39,32 @@
   --ok: #2c7350;
   --mark: #fbe3a1;
 
+  /* Редакционная палитра платформ (12 встроенных источников, приглушённые тона «Фарфор») */
+  --src-whatsapp: #2c7350;
+  --src-whatsapp-soft: #e5f0ea;
+  --src-telegram: #2d6596;
+  --src-telegram-soft: #e6eef6;
+  --src-vk: #2b5b9e;
+  --src-vk-soft: #e6eef9;
+  --src-discord: #52549c;
+  --src-discord-soft: #ebebf7;
+  --src-instagram: #9e3c63;
+  --src-instagram-soft: #f7e8ef;
+  --src-facebook: #34609a;
+  --src-facebook-soft: #e7eff8;
+  --src-viber: #6c4b94;
+  --src-viber-soft: #efeaf6;
+  --src-signal: #2d5f9e;
+  --src-signal-soft: #e6eef8;
+  --src-twitter: #474a52;
+  --src-twitter-soft: #ececee;
+  --src-slack: #784369;
+  --src-slack-soft: #f3eaf0;
+  --src-ok: #a85d22;
+  --src-ok-soft: #f8eee5;
+  --src-generic: #5b5f66;
+  --src-generic-soft: #efefee;
+
   --print-shadow: 0 1px 2px rgba(20, 20, 30, 0.08), 0 10px 26px -14px rgba(20, 20, 30, 0.28);
 }
 
@@ -72,6 +98,32 @@
   --ok: #86c3a1;
   --mark: #6a5520;
 
+  /* Редакционная палитра платформ (тёмная тема «Графит») */
+  --src-whatsapp: #86c3a1;
+  --src-whatsapp-soft: #1f2c25;
+  --src-telegram: #8fb9e2;
+  --src-telegram-soft: #1e2733;
+  --src-vk: #85b2ec;
+  --src-vk-soft: #1d2635;
+  --src-discord: #a6a8e8;
+  --src-discord-soft: #242436;
+  --src-instagram: #e394b3;
+  --src-instagram-soft: #35202a;
+  --src-facebook: #8cb5e6;
+  --src-facebook-soft: #1e2836;
+  --src-viber: #bc9fe0;
+  --src-viber-soft: #292135;
+  --src-signal: #8bb6eb;
+  --src-signal-soft: #1e2735;
+  --src-twitter: #b4b7bf;
+  --src-twitter-soft: #26272b;
+  --src-slack: #d298c1;
+  --src-slack-soft: #30212c;
+  --src-ok: #e4a772;
+  --src-ok-soft: #34261c;
+  --src-generic: #b0b4bc;
+  --src-generic-soft: #26272a;
+
   --print-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 12px 30px -14px rgba(0, 0, 0, 0.7);
 }
 
@@ -102,6 +154,31 @@
   --color-tg-soft: var(--tg-soft);
   --color-ok: var(--ok);
   --color-mark: var(--mark);
+
+  --color-src-whatsapp: var(--src-whatsapp);
+  --color-src-whatsapp-soft: var(--src-whatsapp-soft);
+  --color-src-telegram: var(--src-telegram);
+  --color-src-telegram-soft: var(--src-telegram-soft);
+  --color-src-vk: var(--src-vk);
+  --color-src-vk-soft: var(--src-vk-soft);
+  --color-src-discord: var(--src-discord);
+  --color-src-discord-soft: var(--src-discord-soft);
+  --color-src-instagram: var(--src-instagram);
+  --color-src-instagram-soft: var(--src-instagram-soft);
+  --color-src-facebook: var(--src-facebook);
+  --color-src-facebook-soft: var(--src-facebook-soft);
+  --color-src-viber: var(--src-viber);
+  --color-src-viber-soft: var(--src-viber-soft);
+  --color-src-signal: var(--src-signal);
+  --color-src-signal-soft: var(--src-signal-soft);
+  --color-src-twitter: var(--src-twitter);
+  --color-src-twitter-soft: var(--src-twitter-soft);
+  --color-src-slack: var(--src-slack);
+  --color-src-slack-soft: var(--src-slack-soft);
+  --color-src-ok: var(--src-ok);
+  --color-src-ok-soft: var(--src-ok-soft);
+  --color-src-generic: var(--src-generic);
+  --color-src-generic-soft: var(--src-generic-soft);
 
   --shadow-print: var(--print-shadow);
 
@@ -219,15 +296,109 @@ body {
   transition: none !important;
 }
 
-@keyframes chatbk-fade-in {
+@keyframes cbk-pop-in {
   from {
-    transform: translateY(-3px) scale(0.99);
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
   }
   to {
+    opacity: 1;
     transform: translateY(0) scale(1);
   }
 }
 
+@keyframes cbk-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cbk-zoom-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes cbk-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes cbk-pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.38;
+  }
+}
+
+.cbk-pop-in,
 .animate-popover {
-  animation: chatbk-fade-in 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  animation: cbk-pop-in 180ms var(--ease-out-strong) both;
+}
+
+.cbk-fade-in {
+  animation: cbk-fade-in 180ms var(--ease-out-strong) both;
+}
+
+.cbk-zoom-in {
+  animation: cbk-zoom-in 220ms var(--ease-out-strong) both;
+}
+
+.cbk-toast-in {
+  animation: cbk-toast-in 220ms var(--ease-out-strong) both;
+}
+
+.cbk-pulse-dot {
+  animation: cbk-pulse-dot 1.8s ease-in-out infinite;
+}
+
+/* Пользовательские источники с адаптацией к светлой/тёмной теме без light-dark() */
+.cbk-src-text {
+  color: var(--cbk-fg-light, var(--src-generic));
+}
+.dark .cbk-src-text {
+  color: var(--cbk-fg-dark, var(--src-generic));
+}
+.cbk-src-pill {
+  color: var(--cbk-fg-light, var(--src-generic));
+  background-color: var(--cbk-bg-light, var(--src-generic-soft));
+}
+.dark .cbk-src-pill {
+  color: var(--cbk-fg-dark, var(--src-generic));
+  background-color: var(--cbk-bg-dark, var(--src-generic-soft));
+}
+.cbk-src-dot {
+  background-color: var(--cbk-fg-light, var(--src-generic));
+}
+.dark .cbk-src-dot {
+  background-color: var(--cbk-fg-dark, var(--src-generic));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cbk-pop-in,
+  .animate-popover,
+  .cbk-fade-in,
+  .cbk-zoom-in,
+  .cbk-toast-in,
+  .cbk-pulse-dot {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }

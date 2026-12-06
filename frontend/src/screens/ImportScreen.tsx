@@ -1,9 +1,45 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, ArrowRight, Check, FolderDown, HardDrive, Smartphone } from 'lucide-react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  FolderDown,
+  HardDrive,
+  Plug,
+  Plus,
+  SlidersHorizontal,
+  Smartphone,
+  Table,
+} from 'lucide-react'
 import { api, ApiError } from '../api'
-import type { DroppedFileEntry, ImportHistoryItem, ImportJobStatus, Section } from '../types'
-import { collectDroppedEntries, formatIsoDateTime, formatMessagesCount, formatNumber } from '../utils'
+import {
+  ALL_ACCEPTED_EXTENSIONS,
+  BUILTIN_PLATFORMS,
+  getPlatformGuide,
+  getPlatformInfo,
+  isCustomPlatformSlug,
+  PLATFORM_GUIDES,
+  type PlatformCategory,
+} from '../platforms'
+import type {
+  DroppedFileEntry,
+  ImportHistoryItem,
+  ImportJobStatus,
+  ImportOptions,
+  PlatformMeta,
+  Section,
+} from '../types'
+import {
+  collectDroppedEntries,
+  formatIsoDateTime,
+  formatMessagesCount,
+  formatNumber,
+} from '../utils'
 import { Button, PageHead, SourceMark } from '../components/Parts'
+import { CsvJsonMapper } from '../components/CsvJsonMapper'
+import { CustomSourceModal } from '../components/CustomSourceModal'
 
 export type ImportTab = 'upload' | 'guide' | 'history'
 
@@ -13,44 +49,111 @@ const TABS: { id: ImportTab; label: string }[] = [
   { id: 'history', label: 'История импортов' },
 ]
 
-const GUIDES: { key: string; title: string; source: 'whatsapp' | 'telegram'; steps: string[]; note?: string }[] = [
-  {
-    key: 'whatsapp',
-    title: 'Android',
-    source: 'whatsapp',
-    steps: [
-      'Откройте чат → ⋮ в правом верхнем углу → Ещё → Экспорт чата.',
-      'Выберите «Прикрепить файлы», чтобы сохранить фото и голосовые.',
-      'Сохраните .zip в «Загрузки» и передайте сюда по QR или кабелю.',
-    ],
-  },
-  {
-    key: 'whatsapp',
-    title: 'iPhone',
-    source: 'whatsapp',
-    steps: [
-      'Откройте чат и нажмите на имя собеседника вверху.',
-      'Пролистайте вниз → Экспорт чата → «Прикрепить медиа».',
-      '«Сохранить в Файлы», затем передайте .zip по QR или кабелю.',
-    ],
-  },
-  {
-    key: 'telegram',
-    title: 'Telegram Desktop',
-    source: 'telegram',
-    steps: [
-      'Один чат: ⋮ → Экспорт истории чата. Все чаты: Настройки → Продвинутые → Экспорт данных.',
-      'Отметьте фото, видео, голосовые и увеличьте лимит размера.',
-      'Перетащите папку с result.json сюда или укажите путь к ней.',
-    ],
-    note: 'Формат — только «Машиночитаемый JSON», не HTML.',
-  },
+const GUIDE_CATEGORIES: Array<{ id: 'all' | PlatformCategory; label: string }> = [
+  { id: 'all', label: 'Все' },
+  { id: 'messenger', label: 'Мессенджеры' },
+  { id: 'social', label: 'Соцсети' },
+  { id: 'work', label: 'Рабочие' },
+  { id: 'generic', label: 'CSV / JSON' },
 ]
+
+const TZ_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '', label: 'Авто (как в файле)' },
+  { value: '-720', label: 'UTC−12:00' },
+  { value: '-480', label: 'UTC−08:00 (Лос-Анджелес)' },
+  { value: '-300', label: 'UTC−05:00 (Нью-Йорк)' },
+  { value: '0', label: 'UTC+00:00 (Лондон)' },
+  { value: '60', label: 'UTC+01:00 (Берлин)' },
+  { value: '120', label: 'UTC+02:00 (Киев / Рига)' },
+  { value: '180', label: 'UTC+03:00 (Москва / Минск)' },
+  { value: '240', label: 'UTC+04:00 (Самара / Тбилиси)' },
+  { value: '300', label: 'UTC+05:00 (Екатеринбург / Астана)' },
+  { value: '360', label: 'UTC+06:00 (Омск / Бишкек)' },
+  { value: '420', label: 'UTC+07:00 (Новосибирск / Красноярск)' },
+  { value: '480', label: 'UTC+08:00 (Иркутск)' },
+  { value: '540', label: 'UTC+09:00 (Якутск)' },
+  { value: '600', label: 'UTC+10:00 (Владивосток)' },
+  { value: '720', label: 'UTC+12:00 (Камчатка)' },
+]
+
+interface TypedImportError {
+  kind: 'html-export' | 'error-zip' | 'error-space' | 'generic'
+  title: string
+  message: string
+  guideKey: string
+  canMapTabular?: boolean
+}
+
+function classifyImportError(
+  message: string,
+  guideKey: string,
+  errorCode?: string | null,
+  lastFilename?: string | null,
+): TypedImportError {
+  const lower = (message || '').toLowerCase()
+  const code = (errorCode || '').toLowerCase()
+  const isTabularFile = Boolean(lastFilename && /\.(csv|tsv|json|jsonl)$/i.test(lastFilename))
+
+  if (
+    code === 'telegram_html' ||
+    code === 'html_export' ||
+    (lower.includes('html') && (guideKey === 'telegram' || lower.includes('telegram')))
+  ) {
+    return {
+      kind: 'html-export',
+      title: 'Нераспознанный HTML-экспорт Telegram',
+      message,
+      guideKey: 'telegram',
+    }
+  }
+  if (
+    code === 'corrupt_zip' ||
+    code === 'bad_zip' ||
+    lower.includes('badzipfile') ||
+    lower.includes('поврежд') ||
+    lower.includes('не является zip') ||
+    lower.includes('обрезан')
+  ) {
+    return {
+      kind: 'error-zip',
+      title: 'Архив повреждён или скачан не до конца',
+      message,
+      guideKey: guideKey || 'general',
+    }
+  }
+  if (
+    code === 'no_space' ||
+    code === 'enospc' ||
+    lower.includes('no space left') ||
+    lower.includes('не хватает места') ||
+    lower.includes('недостаточно места')
+  ) {
+    return {
+      kind: 'error-space',
+      title: 'Не хватает места на диске',
+      message,
+      guideKey: 'general',
+    }
+  }
+  return {
+    kind: 'generic',
+    title: 'Не удалось распознать экспорт',
+    message,
+    guideKey: guideKey || 'general',
+    canMapTabular: isTabularFile,
+  }
+}
+
+function isTabularOrJsonName(name: string): boolean {
+  return /\.(csv|tsv|json|jsonl)$/i.test(name.trim())
+}
 
 export function ImportScreen({
   initialTab,
   pendingEntries,
   importsHistory,
+  customPlatforms = [],
+  onPlatformCreated,
   onClearPendingEntries,
   onImportComplete,
   onNavigate,
@@ -59,6 +162,8 @@ export function ImportScreen({
   initialTab?: ImportTab
   pendingEntries: DroppedFileEntry[] | null
   importsHistory: ImportHistoryItem[]
+  customPlatforms?: PlatformMeta[]
+  onPlatformCreated?: (platform: PlatformMeta) => void
   onClearPendingEntries: () => void
   onImportComplete: (firstChatTargetId?: string | null) => Promise<void>
   onNavigate: (s: Section) => void
@@ -66,13 +171,33 @@ export function ImportScreen({
 }) {
   const [tab, setTab] = useState<ImportTab>(initialTab || 'upload')
   const [highlightGuide, setHighlightGuide] = useState<string | null>(null)
+  const [guideCategory, setGuideCategory] = useState<'all' | PlatformCategory>('all')
+
   const [sourceHint, setSourceHint] = useState<string>('')
   const [localPath, setLocalPath] = useState<string>('')
   const [dragOver, setDragOver] = useState(false)
 
+  // Advanced collapsible import options
+  const [showOptions, setShowOptions] = useState(false)
+  const [tzOffsetStr, setTzOffsetStr] = useState('')
+  const [chatTitleOverride, setChatTitleOverride] = useState('')
+
+  // Universal CSV / JSON Column Mapper state
+  const [mapperTarget, setMapperTarget] = useState<{
+    entries?: DroppedFileEntry[]
+    file?: File
+    localPath?: string
+  } | null>(null)
+  const [lastAttemptEntries, setLastAttemptEntries] = useState<DroppedFileEntry[] | null>(null)
+  const [lastAttemptPath, setLastAttemptPath] = useState<string | null>(null)
+
+  // Custom source creator modal
+  const [customModalOpen, setCustomModalOpen] = useState(false)
+
+  // Active import job state
   const [uploadingLabel, setUploadingLabel] = useState<string | null>(null)
   const [job, setJob] = useState<ImportJobStatus | null>(null)
-  const [uploadError, setUploadError] = useState<{ message: string; guideKey: string } | null>(null)
+  const [uploadError, setUploadError] = useState<TypedImportError | null>(null)
   const [importedFirstTarget, setImportedFirstTarget] = useState<string | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -89,16 +214,38 @@ export function ImportScreen({
     }
   }, [])
 
-  // If files were dropped globally on window, upload immediately
+  // If files were dropped globally on window, handle immediately
   useEffect(() => {
     if (pendingEntries && pendingEntries.length > 0) {
       const batch = pendingEntries
       onClearPendingEntries()
       setTab('upload')
-      void startUpload(batch)
+      void handlePickedEntries(batch)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingEntries])
+
+  const onlyCustomPlatforms = useMemo(
+    () =>
+      customPlatforms.filter(
+        (cp) => !BUILTIN_PLATFORMS.some((b) => b.slug === cp.slug),
+      ),
+    [customPlatforms],
+  )
+
+  const selectedPlatformInfo = useMemo(
+    () => (sourceHint ? getPlatformInfo(sourceHint, customPlatforms) : null),
+    [sourceHint, customPlatforms],
+  )
+
+  const visibleGuides = useMemo(() => {
+    return BUILTIN_PLATFORMS.filter(
+      (p) => guideCategory === 'all' || p.category === guideCategory,
+    ).map((p) => ({
+      info: p,
+      guide: PLATFORM_GUIDES[p.slug as keyof typeof PLATFORM_GUIDES] || getPlatformGuide(p.slug),
+    }))
+  }, [guideCategory])
 
   function stopPolling() {
     if (pollTimerRef.current != null) {
@@ -115,7 +262,27 @@ export function ImportScreen({
     setImportedFirstTarget(null)
   }
 
-  function startPolling(jobId: string) {
+  function buildImportOptions(extra?: ImportOptions): ImportOptions | undefined {
+    const opts: ImportOptions = { ...(extra || {}) }
+    if (opts.tz_offset_minutes === undefined && tzOffsetStr !== '') {
+      const n = Number(tzOffsetStr)
+      if (Number.isFinite(n)) opts.tz_offset_minutes = n
+    }
+    if (!opts.chat_title && chatTitleOverride.trim()) {
+      opts.chat_title = chatTitleOverride.trim()
+    }
+    if (!opts.custom_source && isCustomPlatformSlug(sourceHint)) {
+      opts.custom_source = sourceHint
+    }
+    const hasAny =
+      opts.tz_offset_minutes != null ||
+      Boolean(opts.custom_source) ||
+      Boolean(opts.chat_title) ||
+      Boolean(opts.csv_mapping)
+    return hasAny ? opts : undefined
+  }
+
+  function startPolling(jobId: string, labelForError?: string) {
     stopPolling()
     const tick = async () => {
       try {
@@ -124,10 +291,9 @@ export function ImportScreen({
         if (st.done) {
           setUploadingLabel(null)
           if (st.error) {
-            setUploadError({
-              message: st.error,
-              guideKey: st.guide_key || 'general',
-            })
+            setUploadError(
+              classifyImportError(st.error, st.guide_key || 'general', st.error_code, labelForError),
+            )
             return
           }
           const chatIds = st.result?.chat_ids
@@ -139,61 +305,131 @@ export function ImportScreen({
         pollTimerRef.current = window.setTimeout(tick, 320)
       } catch (err) {
         setUploadingLabel(null)
-        setUploadError({
-          message: (err as Error).message || 'Потеряна связь с задачей импорта',
-          guideKey: 'general',
-        })
+        setUploadError(
+          classifyImportError(
+            (err as Error).message || 'Потеряна связь с задачей импорта',
+            'general',
+            null,
+            labelForError,
+          ),
+        )
       }
     }
     void tick()
   }
 
-  async function startUpload(entries: DroppedFileEntry[]) {
+  async function handlePickedEntries(entries: DroppedFileEntry[]) {
     if (!entries.length) return
+    setLastAttemptEntries(entries)
+    setLastAttemptPath(null)
+
+    // Auto-open Universal CSV/JSON Mapper when user chose CSV/JSON or a custom source with a single tabular/JSON file
+    const first = entries[0]
+    if (
+      entries.length === 1 &&
+      isTabularOrJsonName(first.file.name) &&
+      (sourceHint === 'generic' || isCustomPlatformSlug(sourceHint))
+    ) {
+      resetFeedback()
+      setMapperTarget({ entries, file: first.file })
+      return
+    }
+    await startUpload(entries)
+  }
+
+  async function startUpload(entries: DroppedFileEntry[], overrideOptions?: ImportOptions) {
+    if (!entries.length) return
+    setMapperTarget(null)
     resetFeedback()
-    setUploadingLabel(
-      entries.length === 1 ? entries[0].file.name : `Файлов: ${entries.length}`,
-    )
+    const label = entries.length === 1 ? entries[0].file.name : `Файлов: ${entries.length}`
+    setUploadingLabel(label)
     try {
-      const res = await api.uploadImport(entries, sourceHint || undefined)
-      startPolling(res.job_id)
+      const effectiveHint =
+        overrideOptions?.csv_mapping
+          ? 'generic'
+          : isCustomPlatformSlug(sourceHint)
+            ? 'generic'
+            : sourceHint || undefined
+      const res = await api.uploadImport(entries, effectiveHint, buildImportOptions(overrideOptions))
+      startPolling(res.job_id, entries[0]?.file.name)
     } catch (err) {
       setUploadingLabel(null)
       const guideKey =
         err instanceof ApiError && typeof err.data.guide_key === 'string'
           ? err.data.guide_key
           : 'general'
-      setUploadError({
-        message: (err as Error).message || 'Не удалось загрузить файлы',
-        guideKey,
-      })
+      const errorCode =
+        err instanceof ApiError && typeof err.data.error_code === 'string'
+          ? err.data.error_code
+          : null
+      setUploadError(
+        classifyImportError(
+          (err as Error).message || 'Не удалось загрузить файлы',
+          guideKey,
+          errorCode,
+          entries[0]?.file.name,
+        ),
+      )
     }
   }
 
-  async function handleLocalPathImport(e: React.FormEvent) {
-    e.preventDefault()
-    const p = localPath.trim()
+  async function startPathImport(pathStr: string, overrideOptions?: ImportOptions) {
+    const p = pathStr.trim()
     if (!p) return
+    setMapperTarget(null)
+    setLastAttemptPath(p)
+    setLastAttemptEntries(null)
     resetFeedback()
     setUploadingLabel(p)
     try {
-      const res = await api.importFromPath(p, sourceHint || undefined)
-      startPolling(res.job_id)
+      const effectiveHint =
+        overrideOptions?.csv_mapping
+          ? 'generic'
+          : isCustomPlatformSlug(sourceHint)
+            ? 'generic'
+            : sourceHint || undefined
+      const res = await api.importFromPath(p, effectiveHint, buildImportOptions(overrideOptions))
+      startPolling(res.job_id, p)
     } catch (err) {
       setUploadingLabel(null)
       const guideKey =
         err instanceof ApiError && typeof err.data.guide_key === 'string'
           ? err.data.guide_key
           : 'general'
-      setUploadError({
-        message: (err as Error).message || 'Не удалось импортировать указанный путь',
-        guideKey,
-      })
+      const errorCode =
+        err instanceof ApiError && typeof err.data.error_code === 'string'
+          ? err.data.error_code
+          : null
+      setUploadError(
+        classifyImportError(
+          (err as Error).message || 'Не удалось импортировать указанный путь',
+          guideKey,
+          errorCode,
+          p,
+        ),
+      )
     }
+  }
+
+  function handleLocalPathSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    const p = localPath.trim()
+    if (!p) return
+    if (
+      isTabularOrJsonName(p) &&
+      (sourceHint === 'generic' || isCustomPlatformSlug(sourceHint))
+    ) {
+      resetFeedback()
+      setMapperTarget({ localPath: p })
+      return
+    }
+    void startPathImport(p)
   }
 
   const isRunning = Boolean(uploadingLabel && (!job || !job.done))
   const isDone = Boolean(job && job.done && !job.error)
+  const warnings = Array.isArray(job?.result?.warnings) ? job!.result!.warnings! : []
+  const isPartial = Boolean(isDone && warnings.length > 0)
 
   const progressPct =
     job && job.total && job.total > 0
@@ -212,7 +448,7 @@ export function ImportScreen({
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
       <PageHead
         title="Импорт переписки"
-        lead="Повторный импорт того же чата добавит только новые сообщения — дубликаты сообщений и фото пропускаются."
+        lead="Загружайте экспорты из WhatsApp, Telegram, ВКонтакте, Discord, Instagram, Messenger, Viber, Signal, X, Slack, Одноклассников или CSV/JSON. Повторный импорт добавит только новое — дубликаты пропускаются."
       />
 
       <div className="border-b border-rule px-5 sm:px-8 lg:px-10">
@@ -246,7 +482,7 @@ export function ImportScreen({
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept=".zip,.txt,.json"
+                accept={ALL_ACCEPTED_EXTENSIONS}
                 className="hidden"
                 onChange={(e) => {
                   const files = Array.from(e.target.files || []).map((f) => ({
@@ -254,7 +490,7 @@ export function ImportScreen({
                     relPath: f.name,
                   }))
                   e.target.value = ''
-                  if (files.length) void startUpload(files)
+                  if (files.length) void handlePickedEntries(files)
                 }}
               />
               <input
@@ -271,12 +507,119 @@ export function ImportScreen({
                     relPath: (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name,
                   }))
                   e.target.value = ''
-                  if (files.length) void startUpload(files)
+                  if (files.length) void handlePickedEntries(files)
                 }}
               />
 
-              {/* Состояние: прогресс */}
-              {isRunning ? (
+              {/* Шаг 1: Выбор платформы / автоопределение */}
+              {!isRunning && (
+                <div className="mb-5">
+                  <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="font-serif text-[14px] italic text-ink-2">Источник экспорта</span>
+                    {selectedPlatformInfo && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHighlightGuide(selectedPlatformInfo.slug)
+                          setGuideCategory('all')
+                          setTab('guide')
+                        }}
+                        className="cursor-pointer text-[12px] text-accent underline-offset-4 hover:underline"
+                      >
+                        Как выгрузить из {selectedPlatformInfo.label}?
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Платформа импорта">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={sourceHint === ''}
+                      onClick={() => setSourceHint('')}
+                      className={`cursor-pointer rounded-full border px-3 py-1 text-[12.5px] transition-colors ${
+                        sourceHint === ''
+                          ? 'border-accent bg-accent-soft font-medium text-accent'
+                          : 'border-rule bg-sheet text-ink-2 hover:border-rule-2 hover:text-ink'
+                      }`}
+                    >
+                      Автоопределение
+                    </button>
+                    {BUILTIN_PLATFORMS.map((p) => {
+                      const active = sourceHint === p.slug
+                      return (
+                        <button
+                          key={p.slug}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => setSourceHint(p.slug)}
+                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] transition-colors ${
+                            active
+                              ? 'border-accent bg-accent-soft font-medium text-ink'
+                              : 'border-rule bg-sheet text-ink-2 hover:border-rule-2 hover:text-ink'
+                          }`}
+                        >
+                          <span
+                            className="size-1.5 rounded-full"
+                            style={{ backgroundColor: p.colorCss }}
+                            aria-hidden="true"
+                          />
+                          <span>{p.label}</span>
+                        </button>
+                      )
+                    })}
+                    {onlyCustomPlatforms.map((cp) => {
+                      const active = sourceHint === cp.slug
+                      return (
+                        <button
+                          key={cp.slug}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => setSourceHint(cp.slug)}
+                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] transition-colors ${
+                            active
+                              ? 'border-accent bg-accent-soft font-medium text-ink'
+                              : 'border-rule bg-sheet text-ink-2 hover:border-rule-2 hover:text-ink'
+                          }`}
+                        >
+                          <SourceMark source={cp.slug} customPlatforms={customPlatforms} showDot />
+                        </button>
+                      )
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => setCustomModalOpen(true)}
+                      data-testid="btn-add-custom-source"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-dashed border-accent/60 px-3 py-1 text-[12.5px] font-medium text-accent transition-colors hover:bg-accent-soft"
+                    >
+                      <Plus size={13} /> Свой источник
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Мастер колонок CSV/JSON (если активен) */}
+              {mapperTarget ? (
+                <CsvJsonMapper
+                  file={mapperTarget.file}
+                  localPath={mapperTarget.localPath}
+                  selectedSource={sourceHint || 'generic'}
+                  customPlatforms={customPlatforms}
+                  disabled={isRunning}
+                  onSelectSource={(slug) => setSourceHint(slug)}
+                  onRequestCustomSource={() => setCustomModalOpen(true)}
+                  onCancel={() => setMapperTarget(null)}
+                  onStartImport={(opts) => {
+                    if (mapperTarget.entries) {
+                      void startUpload(mapperTarget.entries, opts)
+                    } else if (mapperTarget.localPath) {
+                      void startPathImport(mapperTarget.localPath, opts)
+                    }
+                  }}
+                />
+              ) : isRunning ? (
+                /* Состояние: прогресс */
                 <div className="rounded-2xl border border-rule bg-sheet px-6 py-8">
                   <div className="flex items-baseline justify-between gap-4">
                     <p className="truncate font-serif text-[20px]">Импорт «{uploadingLabel}»</p>
@@ -303,8 +646,53 @@ export function ImportScreen({
                     <Step done={false} active={stageStep === 2} label="Поисковый индекс" />
                   </ol>
                 </div>
+              ) : isPartial && job ? (
+                /* Состояние: частичный успех (Magic Patterns 'partial') */
+                <div
+                  data-testid="import-partial-card"
+                  className="cbk-pop-in rounded-2xl border border-rule bg-sheet px-6 py-7"
+                >
+                  <div className="flex items-center gap-3">
+                    <span className="grid size-8 shrink-0 place-items-center rounded-full bg-wa-soft text-ok">
+                      <Check size={17} strokeWidth={2.2} />
+                    </span>
+                    <p className="font-serif text-[20px]">Импорт завершён, но не целиком</p>
+                  </div>
+                  <p className="mt-3 max-w-xl text-[13.5px] leading-relaxed text-ink-2">
+                    Сохранено {formatMessagesCount(job.result?.added ?? 0)}
+                    {(job.result?.media_saved ?? 0) > 0
+                      ? ` и ${formatNumber(job.result?.media_saved ?? 0)} медиафайлов`
+                      : ''}
+                    . Появилось предупреждений: {warnings.length} — повреждённые или отсутствующие файлы отмечены в
+                    ленте. Можно повторить экспорт с медиа, дубли пропустятся.
+                  </p>
+                  <details className="mt-4 text-[13px]">
+                    <summary className="cursor-pointer font-medium text-ink-2 hover:text-ink">
+                      Какие файлы или события пропущены ({warnings.length})
+                    </summary>
+                    <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto pl-4 font-mono text-[12px] text-ink-3">
+                      {warnings.slice(0, 25).map((w, i) => (
+                        <li key={i}>{typeof w === 'string' ? w : w.message || JSON.stringify(w)}</li>
+                      ))}
+                      {warnings.length > 25 && <li>… и ещё {warnings.length - 25}</li>}
+                    </ul>
+                  </details>
+                  <div className="mt-5 flex flex-wrap gap-3">
+                    <Button
+                      onClick={() =>
+                        importedFirstTarget ? onOpenChat(importedFirstTarget) : onNavigate('archive')
+                      }
+                    >
+                      Открыть переписку <ArrowRight size={15} />
+                    </Button>
+                    <Button variant="quiet" onClick={resetFeedback}>
+                      Импортировать ещё раз
+                    </Button>
+                  </div>
+                </div>
               ) : isDone && job ? (
-                <div className="rounded-2xl border border-rule bg-sheet px-6 py-8">
+                /* Состояние: полный успех */
+                <div className="cbk-pop-in rounded-2xl border border-rule bg-sheet px-6 py-8">
                   <div className="flex items-center gap-3">
                     <span className="grid size-8 shrink-0 place-items-center rounded-full bg-wa-soft text-ok">
                       <Check size={17} strokeWidth={2.2} />
@@ -328,20 +716,6 @@ export function ImportScreen({
                       </dd>
                     </div>
                   </dl>
-
-                  {Array.isArray(job.result?.warnings) && job.result!.warnings!.length > 0 && (
-                    <details className="mt-4 text-[13px]">
-                      <summary className="cursor-pointer text-ink-2 hover:text-ink">
-                        Предупреждения ({job.result!.warnings!.length})
-                      </summary>
-                      <ul className="mt-2 space-y-1 pl-4 font-mono text-[12px] text-ink-3">
-                        {job.result!.warnings!.slice(0, 20).map((w, i) => (
-                          <li key={i}>{typeof w === 'string' ? w : w.message || JSON.stringify(w)}</li>
-                        ))}
-                      </ul>
-                    </details>
-                  )}
-
                   <div className="mt-6 flex flex-wrap gap-3">
                     <Button
                       onClick={() =>
@@ -356,25 +730,64 @@ export function ImportScreen({
                   </div>
                 </div>
               ) : uploadError ? (
-                <div role="alert" className="rounded-2xl border border-accent/40 bg-accent-soft px-6 py-7">
+                /* Состояние: типизированная ошибка (Magic Patterns error / error-zip / error-space) */
+                <div
+                  role="alert"
+                  data-error-kind={uploadError.kind}
+                  className="cbk-pop-in rounded-2xl border border-accent/40 bg-accent-soft px-6 py-7"
+                >
                   <div className="flex items-start gap-3">
                     <AlertTriangle size={20} className="mt-0.5 shrink-0 text-accent" />
-                    <div>
-                      <p className="font-serif text-[19px]">Не удалось распознать экспорт</p>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-serif text-[19px]">{uploadError.title}</p>
                       <p className="mt-1.5 max-w-lg text-[13.5px] leading-relaxed text-ink-2">
                         {uploadError.message}
                       </p>
                       <div className="mt-4 flex flex-wrap gap-2">
-                        <Button
-                          variant="line"
-                          size="sm"
-                          onClick={() => {
-                            setHighlightGuide(uploadError.guideKey)
-                            setTab('guide')
-                          }}
-                        >
-                          Как выгрузить правильно
-                        </Button>
+                        {uploadError.kind === 'error-zip' ? (
+                          <Button variant="line" size="sm" onClick={() => onNavigate('phone')}>
+                            Передать с телефона заново
+                          </Button>
+                        ) : uploadError.kind === 'error-space' ? (
+                          <Button variant="line" size="sm" onClick={() => onNavigate('connections')}>
+                            Настроить копию на другом диске
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="line"
+                            size="sm"
+                            onClick={() => {
+                              setHighlightGuide(uploadError.guideKey)
+                              setGuideCategory('all')
+                              setTab('guide')
+                            }}
+                          >
+                            {uploadError.kind === 'html-export'
+                              ? 'Как сделать экспорт в JSON'
+                              : 'Как выгрузить правильно'}
+                          </Button>
+                        )}
+
+                        {uploadError.canMapTabular && (lastAttemptEntries?.[0] || lastAttemptPath) && (
+                          <Button
+                            variant="line"
+                            size="sm"
+                            onClick={() => {
+                              setUploadError(null)
+                              if (lastAttemptEntries?.[0]) {
+                                setMapperTarget({
+                                  entries: lastAttemptEntries,
+                                  file: lastAttemptEntries[0].file,
+                                })
+                              } else if (lastAttemptPath) {
+                                setMapperTarget({ localPath: lastAttemptPath })
+                              }
+                            }}
+                          >
+                            <Table size={14} /> Настроить колонки CSV / JSON
+                          </Button>
+                        )}
+
                         <Button variant="quiet" size="sm" onClick={resetFeedback}>
                           Попробовать другой файл
                         </Button>
@@ -383,6 +796,7 @@ export function ImportScreen({
                   </div>
                 </div>
               ) : (
+                /* Состояние: ожидание файла / папки */
                 <div
                   onDragOver={(e) => {
                     e.preventDefault()
@@ -394,19 +808,22 @@ export function ImportScreen({
                     e.stopPropagation()
                     setDragOver(false)
                     const entries = await collectDroppedEntries(e.dataTransfer)
-                    if (entries.length > 0) void startUpload(entries)
+                    if (entries.length > 0) void handlePickedEntries(entries)
                   }}
-                  className={`flex flex-col items-center rounded-2xl border-2 border-dashed px-6 py-14 text-center transition-colors ${
+                  className={`flex flex-col items-center rounded-2xl border-2 border-dashed px-6 py-12 text-center transition-colors ${
                     dragOver ? 'border-accent bg-accent-soft/40' : 'border-rule-2 bg-sheet'
                   }`}
                 >
                   <FolderDown size={34} strokeWidth={1.4} className="text-ink-3" />
                   <p className="mt-4 font-serif text-[22px] leading-snug">
-                    Перетащите сюда файл или папку экспорта
+                    {selectedPlatformInfo
+                      ? `Перетащите экспорт ${selectedPlatformInfo.label}`
+                      : 'Перетащите сюда файл или папку экспорта'}
                   </p>
                   <p className="mt-2 max-w-md text-[13.5px] leading-relaxed text-ink-2">
-                    WhatsApp — .zip, .txt или папка. Telegram Desktop — result.json, .zip или папка. Мессенджер
-                    определится сам.
+                    {selectedPlatformInfo
+                      ? `Поддерживаемые форматы: ${selectedPlatformInfo.acceptedExts.join(', ')} или распакованная папка.`
+                      : 'ZIP, TXT, JSON, HTML, CSV, JS (X/Twitter), viber.db или целая папка. Платформа определится автоматически.'}
                   </p>
                   <div className="mt-6 flex flex-wrap justify-center gap-3">
                     <Button onClick={() => fileInputRef.current?.click()}>Выбрать файл</Button>
@@ -414,92 +831,203 @@ export function ImportScreen({
                       Выбрать папку
                     </Button>
                   </div>
-                  <label className="mt-5 flex items-center gap-2 text-[12.5px] text-ink-3">
-                    <span>Источник:</span>
-                    <select
-                      value={sourceHint}
-                      onChange={(e) => setSourceHint(e.target.value)}
-                      className="rounded-md border border-rule bg-paper px-2 py-1 text-[12.5px] text-ink"
-                    >
-                      <option value="">Определить автоматически</option>
-                      <option value="whatsapp">WhatsApp</option>
-                      <option value="telegram">Telegram (JSON)</option>
-                    </select>
-                  </label>
+                  {(sourceHint === 'generic' || isCustomPlatformSlug(sourceHint)) && (
+                    <p className="mt-4 text-[12.5px] text-ink-3">
+                      После выбора файла .csv, .tsv или .json откроется мастер сопоставления колонок с предпросмотром.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Свертываемые параметры импорта (часовой пояс WhatsApp / имя чата) */}
+              {!isRunning && !mapperTarget && (
+                <div className="mt-5 rounded-xl border border-rule bg-sheet">
+                  <button
+                    type="button"
+                    onClick={() => setShowOptions((v) => !v)}
+                    aria-expanded={showOptions}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left text-[13.5px] font-medium text-ink-2 transition-colors hover:text-ink"
+                  >
+                    <span className="flex items-center gap-2">
+                      <SlidersHorizontal size={15} className="text-ink-3" />
+                      Параметры импорта (часовой пояс, название чата)
+                      {(tzOffsetStr !== '' || chatTitleOverride.trim()) && (
+                        <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] text-accent">
+                          настроено
+                        </span>
+                      )}
+                    </span>
+                    {showOptions ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                  </button>
+                  {showOptions && (
+                    <div className="grid gap-4 border-t border-rule px-4 py-4 sm:grid-cols-2">
+                      <label className="block">
+                        <span className="text-[12px] text-ink-3">Часовой пояс (для WhatsApp / CSV)</span>
+                        <select
+                          value={tzOffsetStr}
+                          onChange={(e) => setTzOffsetStr(e.target.value)}
+                          className="mt-1 h-9 w-full rounded-lg border border-rule bg-paper px-2.5 text-[13px] text-ink outline-none focus:border-accent"
+                        >
+                          {TZ_OPTIONS.map((o) => (
+                            <option key={o.value || 'auto'} value={o.value}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="block">
+                        <span className="text-[12px] text-ink-3">Переопределить название чата (опц.)</span>
+                        <input
+                          value={chatTitleOverride}
+                          onChange={(e) => setChatTitleOverride(e.target.value)}
+                          placeholder="Оставьте пустым — возьмётся из экспорта"
+                          className="mt-1 h-9 w-full rounded-lg border border-rule bg-paper px-2.5 text-[13px] text-ink outline-none focus:border-accent placeholder:text-ink-3"
+                        />
+                      </label>
+                    </div>
+                  )}
                 </div>
               )}
 
               {/* Импорт локального пути */}
-              <form onSubmit={handleLocalPathImport} className="mt-8">
-                <label className="flex items-center gap-2 text-[14px] font-medium">
-                  <HardDrive size={16} strokeWidth={1.7} className="text-ink-3" />
-                  Большой экспорт — от 1 ГБ
-                </label>
-                <p className="mt-1 text-[13px] text-ink-2">
-                  Укажите путь к файлу или папке на диске — она прочитается на месте, без лишнего копирования.
-                </p>
-                <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                  <input
-                    value={localPath}
-                    onChange={(e) => setLocalPath(e.target.value)}
-                    placeholder="D:\Telegram Desktop\ChatExport_2026-06-14"
-                    aria-label="Путь к файлу или папке на диске"
-                    className="h-10 min-w-0 flex-1 rounded-lg border border-rule bg-sheet px-3 font-mono text-[13px] text-ink outline-none focus:border-accent placeholder:text-ink-3"
-                  />
-                  <Button type="submit" variant="line" disabled={isRunning || !localPath.trim()}>
-                    Импортировать с диска
-                  </Button>
-                </div>
-              </form>
+              {!mapperTarget && (
+                <form onSubmit={handleLocalPathSubmit} className="mt-7">
+                  <label className="flex items-center gap-2 text-[14px] font-medium">
+                    <HardDrive size={16} strokeWidth={1.7} className="text-ink-3" />
+                    Большой экспорт с диска — от 1 ГБ или папка
+                  </label>
+                  <p className="mt-1 text-[13px] text-ink-2">
+                    Укажите путь к файлу, архиву, базе viber.db или папке на диске — прочитается на месте, без
+                    лишнего копирования.
+                  </p>
+                  <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                    <input
+                      value={localPath}
+                      onChange={(e) => setLocalPath(e.target.value)}
+                      placeholder="D:\Telegram Desktop\ChatExport_2026-06-14"
+                      aria-label="Путь к файлу или папке на диске"
+                      className="h-10 min-w-0 flex-1 rounded-lg border border-rule bg-sheet px-3 font-mono text-[13px] text-ink outline-none focus:border-accent placeholder:text-ink-3"
+                    />
+                    <div className="flex gap-2">
+                      {isTabularOrJsonName(localPath) && (
+                        <Button
+                          variant="quiet"
+                          disabled={isRunning || !localPath.trim()}
+                          onClick={() => {
+                            resetFeedback()
+                            setMapperTarget({ localPath: localPath.trim() })
+                          }}
+                        >
+                          <Table size={15} /> Колонки
+                        </Button>
+                      )}
+                      <Button type="submit" variant="line" disabled={isRunning || !localPath.trim()}>
+                        Импортировать с диска
+                      </Button>
+                    </div>
+                  </div>
+                </form>
+              )}
             </div>
 
-            <aside className="lg:border-l lg:border-rule lg:pl-8">
-              <Smartphone size={22} strokeWidth={1.5} className="text-ink-3" />
-              <p className="mt-3 font-serif text-[18px] leading-snug">Экспорт остался на телефоне?</p>
-              <p className="mt-2 text-[13.5px] leading-relaxed text-ink-2">
-                Отсканируйте QR-код и отправьте архив по домашнему Wi-Fi. Без кабеля, облака и почты.
-              </p>
-              <Button variant="line" size="sm" className="mt-4" onClick={() => onNavigate('phone')}>
-                Передать с телефона
-              </Button>
+            {/* Правая колонка: альтернативные способы пополнения */}
+            <aside className="space-y-8 lg:border-l lg:border-rule lg:pl-8">
+              <div>
+                <Smartphone size={22} strokeWidth={1.5} className="text-ink-3" />
+                <p className="mt-3 font-serif text-[18px] leading-snug">Экспорт остался на телефоне?</p>
+                <p className="mt-2 text-[13.5px] leading-relaxed text-ink-2">
+                  Отсканируйте QR-код и отправьте архив по домашнему Wi-Fi. Без кабеля, облака и почты.
+                </p>
+                <Button variant="line" size="sm" className="mt-4" onClick={() => onNavigate('phone')}>
+                  Передать с телефона
+                </Button>
+              </div>
+
+              <div className="border-t border-rule pt-7">
+                <Plug size={21} strokeWidth={1.5} className="text-ink-3" />
+                <p className="mt-3 font-serif text-[18px] leading-snug">Нужен автобэкап?</p>
+                <p className="mt-2 text-[13.5px] leading-relaxed text-ink-2">
+                  Подключите Telegram, Discord, ВКонтакте, Slack, базу Viber или наблюдаемую папку облачного диска —
+                  новые сообщения будут сохраняться по расписанию.
+                </p>
+                <Button variant="line" size="sm" className="mt-4" onClick={() => onNavigate('connections')}>
+                  Открыть подключения
+                </Button>
+              </div>
             </aside>
           </div>
         )}
 
         {tab === 'guide' && (
-          <div className="grid gap-x-10 gap-y-10 md:grid-cols-3">
-            {GUIDES.map((g) => {
-              const highlighted = highlightGuide === g.key
-              return (
-                <section
-                  key={g.title}
-                  className={`flex flex-col rounded-xl transition-colors ${
-                    highlighted ? 'bg-accent-soft/50 p-4 -m-4 ring-1 ring-accent/40' : ''
+          <div>
+            <div className="mb-7 flex flex-wrap items-center gap-2">
+              {GUIDE_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setGuideCategory(cat.id)}
+                  className={`cursor-pointer rounded-full border px-3 py-1 text-[13px] transition-colors ${
+                    guideCategory === cat.id
+                      ? 'border-accent bg-accent-soft font-medium text-accent'
+                      : 'border-rule bg-sheet text-ink-2 hover:border-rule-2 hover:text-ink'
                   }`}
                 >
-                  <SourceMark source={g.source} />
-                  <h3 className="mt-1 font-serif text-[20px] font-medium">{g.title}</h3>
-                  <ol className="mt-4 space-y-3 border-l border-rule pl-5">
-                    {g.steps.map((s, i) => (
-                      <li key={i} className="relative text-[13.5px] leading-relaxed text-ink-2">
-                        <span className="absolute top-0 -left-[29px] grid size-4.5 place-items-center rounded-full bg-paper font-serif text-[12px] text-ink">
-                          {i + 1}
-                        </span>
-                        {s}
-                      </li>
-                    ))}
-                  </ol>
-                  {g.note && (
-                    <p className="mt-auto pt-5 text-[12.5px] leading-relaxed text-accent">{g.note}</p>
-                  )}
-                </section>
-              )
-            })}
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid gap-x-9 gap-y-10 md:grid-cols-2 xl:grid-cols-3">
+              {visibleGuides.map(({ info, guide }) => {
+                const highlighted = highlightGuide === info.slug
+                return (
+                  <section
+                    key={info.slug}
+                    className={`flex flex-col rounded-xl transition-colors ${
+                      highlighted ? 'bg-accent-soft/50 p-4 -m-4 ring-1 ring-accent/40' : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <SourceMark source={info.slug} showDot />
+                      {guide.subtitle && (
+                        <span className="text-[11.5px] text-ink-3">{guide.subtitle}</span>
+                      )}
+                    </div>
+                    <h3 className="mt-1 font-serif text-[20px] font-medium">{guide.title}</h3>
+                    <ol className="mt-4 space-y-3 border-l border-rule pl-5">
+                      {guide.steps.map((s, i) => (
+                        <li key={i} className="relative text-[13.5px] leading-relaxed text-ink-2">
+                          <span className="absolute top-0 -left-[29px] grid size-4.5 place-items-center rounded-full bg-paper font-serif text-[12px] text-ink">
+                            {i + 1}
+                          </span>
+                          {s}
+                        </li>
+                      ))}
+                    </ol>
+                    {guide.note && (
+                      <p className="mt-auto pt-4 text-[12.5px] leading-relaxed text-accent">{guide.note}</p>
+                    )}
+                    <div className="mt-4 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSourceHint(info.slug)
+                          setTab('upload')
+                        }}
+                        className="cursor-pointer text-[12.5px] font-medium text-ink-2 underline-offset-4 hover:text-accent hover:underline"
+                      >
+                        Выбрать для импорта →
+                      </button>
+                    </div>
+                  </section>
+                )
+              })}
+            </div>
           </div>
         )}
 
-        {tab === 'history' && (
-          importsHistory.length === 0 ? (
+        {tab === 'history' &&
+          (importsHistory.length === 0 ? (
             <p className="py-10 text-[14px] text-ink-3">История импортов пока пуста.</p>
           ) : (
             <table className="w-full text-left text-[13.5px]">
@@ -520,11 +1048,12 @@ export function ImportScreen({
                     <td className="py-3 pr-3 font-medium">
                       <div>{h.input_name || 'Импорт'}</div>
                       <div className="text-[12px] font-normal text-ink-3">
-                        Чатов: {formatNumber(h.chats_count)} · Дублей пропущено: {formatNumber(h.skipped_duplicates)} · Медиа: {formatNumber(h.media_saved)}
+                        Чатов: {formatNumber(h.chats_count)} · Дублей пропущено:{' '}
+                        {formatNumber(h.skipped_duplicates)} · Медиа: {formatNumber(h.media_saved)}
                       </div>
                     </td>
                     <td className="hidden py-3 pr-3 sm:table-cell">
-                      <SourceMark source={h.source} />
+                      <SourceMark source={h.source} customPlatforms={customPlatforms} showDot />
                     </td>
                     <td className="py-3 text-right whitespace-nowrap text-ink-2">
                       {formatMessagesCount(h.added_messages)}
@@ -533,9 +1062,17 @@ export function ImportScreen({
                 ))}
               </tbody>
             </table>
-          )
-        )}
+          ))}
       </div>
+
+      <CustomSourceModal
+        open={customModalOpen}
+        onClose={() => setCustomModalOpen(false)}
+        onCreated={(platform) => {
+          onPlatformCreated?.(platform)
+          setSourceHint(platform.slug)
+        }}
+      />
     </div>
   )
 }

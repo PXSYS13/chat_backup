@@ -6,14 +6,21 @@ import os
 import struct
 import zlib
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from chatbk.core.db import ArchiveDB
 from chatbk.core.media import safe_fs_path
-from chatbk.export.txt import _MEDIA_KIND_RU, _SOURCE_NAMES, _SOURCE_SHORT
+from chatbk.core.platforms import format_source_label, get_platform_meta
+from chatbk.export.txt import _MEDIA_KIND_RU
+
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _unix_sec_to_dt(ts: int) -> datetime:
+    return _EPOCH_UTC + timedelta(seconds=int(ts))
 
 PAGE_W = 595.28  # A4 width in pt
 PAGE_H = 841.89  # A4 height in pt
@@ -650,8 +657,9 @@ def export_chat_pdf(db: ArchiveDB, target_id: str, output_path: Path) -> Path:
     ttf = _discover_cyrillic_ttf()
     pdf = _PDFWriter(ttf)
 
+    custom_map = db.get_custom_platform_map()
     sources = chat.get("sources") or []
-    sources_str = ", ".join(_SOURCE_NAMES.get(s, s) for s in sources) or "Локальный архив"
+    sources_str = format_source_label(sources, custom_map, sep=", ") or "Локальный архив"
     multi_source = len(sources) > 1
 
     # Gather date bounds quickly via first/last message if available
@@ -660,12 +668,12 @@ def export_chat_pdf(db: ArchiveDB, target_id: str, output_path: Path) -> Path:
     first_page = db.get_messages(target_id, offset=0, limit=1)
     total_count = int(first_page.get("total", 0))
     if first_page["messages"]:
-        dt0 = datetime.fromtimestamp(int(first_page["messages"][0]["timestamp_utc"]), tz=timezone.utc)
+        dt0 = _unix_sec_to_dt(int(first_page["messages"][0]["timestamp_utc"]))
         first_day = dt0.strftime("%d.%m.%Y")
     if total_count > 0:
         last_page = db.get_messages(target_id, offset=max(0, total_count - 1), limit=1)
         if last_page["messages"]:
-            dt1 = datetime.fromtimestamp(int(last_page["messages"][0]["timestamp_utc"]), tz=timezone.utc)
+            dt1 = _unix_sec_to_dt(int(last_page["messages"][0]["timestamp_utc"]))
             last_day = dt1.strftime("%d.%m.%Y")
 
     # Document Header
@@ -689,7 +697,7 @@ def export_chat_pdf(db: ArchiveDB, target_id: str, output_path: Path) -> Path:
 
     for msg in db.iter_all_messages(target_id):
         ts = int(msg["timestamp_utc"])
-        dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+        dt = _unix_sec_to_dt(ts)
         day_str = dt.strftime("%d.%m.%Y")
         time_str = dt.strftime("%H:%M:%S")
 
@@ -709,7 +717,8 @@ def export_chat_pdf(db: ArchiveDB, target_id: str, output_path: Path) -> Path:
         if not author:
             author = "Система" if msg_type == "system" else "Без имени"
 
-        src_tag = f" [{_SOURCE_SHORT.get(msg['source'], msg['source'])}]" if multi_source else ""
+        src_short = get_platform_meta(str(msg.get("source") or ""), custom_map).short_label
+        src_tag = f" [{src_short}]" if multi_source else ""
         edited_tag = " (изменено)" if msg.get("edited") else ""
 
         # Author + time header
@@ -835,6 +844,144 @@ def export_chat_pdf(db: ArchiveDB, target_id: str, output_path: Path) -> Path:
                 )
 
         pdf.cursor_y -= 6.0
+
+    out = Path(output_path)
+    safe_fs_path(out.parent).mkdir(parents=True, exist_ok=True)
+    pdf_bytes = pdf.finalize_bytes()
+    with open(safe_fs_path(out), "wb") as fp:
+        fp.write(pdf_bytes)
+    return out
+
+
+def export_favorites_pdf(
+    db: ArchiveDB,
+    output_path: Path,
+    collection_id: int | None = None,
+    title: str | None = None,
+) -> Path:
+    """Export all favorited messages (or one named collection) as an editorial Cyrillic PDF book."""
+    custom_map = db.get_custom_platform_map()
+    collection_name: str | None = None
+    if collection_id is not None:
+        collections = db.list_favorite_collections()
+        matched = next((c for c in collections if c["id"] == int(collection_id)), None)
+        if matched is None:
+            raise ValueError(f"Подборка с ID {collection_id} не найдена.")
+        collection_name = str(matched["name"])
+
+    # Stream all favorites in pages of 500 to avoid artificial caps.
+    items: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        page = db.list_favorites(offset=offset, limit=500, collection_id=collection_id)
+        batch = page.get("items") or []
+        items.extend(batch)
+        offset += len(batch)
+        if not batch or offset >= int(page.get("total", 0)):
+            break
+
+    ttf = _discover_cyrillic_ttf()
+    pdf = _PDFWriter(ttf)
+
+    book_title = (
+        str(title).strip()
+        if title and str(title).strip()
+        else (f"Избранное — {collection_name}" if collection_name else "Избранные сообщения")
+    )
+    now_str = datetime.now(timezone.utc).strftime("%d.%m.%Y")
+
+    # Book Cover / Editorial Header
+    pdf.write_wrapped_block(book_title, font_size=18.0, line_height=24.0, rgb=(0.11, 0.11, 0.12))
+    meta_parts = [f"Закладок: {len(items)}", f"Собрано: {now_str}"]
+    if collection_name:
+        meta_parts.insert(0, f"Подборка: {collection_name}")
+    pdf.write_wrapped_block(" • ".join(meta_parts), font_size=9.5, line_height=14.0, rgb=(0.35, 0.42, 0.52))
+    pdf.write_wrapped_block(
+        "Книга воспоминаний создана в «Чат БК» (100% локальный офлайн-архив)",
+        font_size=8.5,
+        line_height=12.0,
+        rgb=(0.48, 0.54, 0.62),
+    )
+    pdf.cursor_y -= 6.0
+    pdf.draw_rule(MARGIN_X, pdf.cursor_y, PAGE_W - MARGIN_X, width=1.0, rgb=(0.48, 0.18, 0.23))
+    pdf.cursor_y -= 14.0
+
+    if not items:
+        pdf.write_wrapped_block(
+            "В этой подборке пока нет сохранённых сообщений.",
+            font_size=10.5,
+            line_height=15.0,
+            rgb=(0.45, 0.46, 0.49),
+        )
+    else:
+        for idx, item in enumerate(items, start=1):
+            ts = int(item.get("timestamp_utc") or 0)
+            dt = _unix_sec_to_dt(ts)
+            date_label = dt.strftime("%d.%m.%Y, %H:%M")
+            chat_title = str(item.get("chat_title") or "Переписка")
+            src_label = get_platform_meta(str(item.get("source") or ""), custom_map).display_name
+            author = str(item.get("author") or "").strip() or "Участник"
+            note = str(item.get("note") or "").strip()
+            text = str(item.get("text") or "").strip()
+            item_coll = str(item.get("collection_name") or "").strip()
+
+            pdf.ensure_space(48.0)
+
+            kicker = f"{idx}. {chat_title} · {src_label} · {date_label}"
+            if item_coll and not collection_name:
+                kicker += f" · [{item_coll}]"
+            pdf.write_wrapped_block(
+                kicker,
+                font_size=8.5,
+                line_height=12.0,
+                rgb=(0.48, 0.18, 0.23),
+            )
+            pdf.write_wrapped_block(
+                author,
+                font_size=10.0,
+                line_height=14.0,
+                rgb=(0.11, 0.11, 0.12),
+            )
+
+            if text:
+                pdf.write_wrapped_block(
+                    text,
+                    font_size=10.0,
+                    line_height=14.5,
+                    indent=6.0,
+                    rgb=(0.15, 0.16, 0.19),
+                )
+
+            media_list = item.get("media") or []
+            if media_list:
+                for mline in _format_pdf_media(media_list):
+                    pdf.write_wrapped_block(
+                        mline,
+                        font_size=9.0,
+                        line_height=13.0,
+                        indent=6.0,
+                        rgb=(0.17, 0.45, 0.31),
+                    )
+
+            if note:
+                pdf.write_wrapped_block(
+                    f"Заметка: {note}",
+                    font_size=9.0,
+                    line_height=13.0,
+                    indent=8.0,
+                    rgb=(0.45, 0.34, 0.18),
+                )
+
+            pdf.cursor_y -= 6.0
+            if idx < len(items):
+                pdf.draw_rule(
+                    MARGIN_X,
+                    pdf.cursor_y,
+                    PAGE_W - MARGIN_X,
+                    width=0.45,
+                    rgb=(0.88, 0.88, 0.86),
+                )
+                pdf.cursor_y -= 10.0
 
     out = Path(output_path)
     safe_fs_path(out.parent).mkdir(parents=True, exist_ok=True)

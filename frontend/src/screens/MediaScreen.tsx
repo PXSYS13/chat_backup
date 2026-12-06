@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { ArrowUpRight, Download, FileText, Images, Mic, Play } from 'lucide-react'
 import { api } from '../api'
-import type { ChatSummary, MediaGalleryItem, MediaGalleryResponse } from '../types'
+import type { ChatSummary, MediaGalleryItem, MediaGalleryResponse, PlatformMeta } from '../types'
 import {
   formatBytes,
   formatDuration,
@@ -9,6 +9,7 @@ import {
   formatMonthYear,
   formatNumber,
 } from '../utils'
+import { getPlatformInfo, getPlatformSourcesFromChat } from '../platforms'
 import { Button, SourceMark } from '../components/Parts'
 import { Lightbox, type LightboxEntry } from '../components/Lightbox'
 
@@ -25,14 +26,17 @@ const PAGE_LIMIT = 60
 
 export function MediaScreen({
   chats,
+  customPlatforms,
   onOpenMessage,
   onToggleFavorite,
 }: {
   chats: ChatSummary[]
+  customPlatforms?: PlatformMeta[]
   onOpenMessage: (targetId: string, msgId: number) => void
   onToggleFavorite: (msgId: number, currentFav: boolean) => Promise<void>
 }) {
   const [targetId, setTargetId] = useState<string>('')
+  const [sourceFilter, setSourceFilter] = useState<string>('')
   const [kind, setKind] = useState<string>('all')
   const [items, setItems] = useState<MediaGalleryItem[]>([])
   const [counts, setCounts] = useState<MediaGalleryResponse['counts']>({
@@ -50,6 +54,30 @@ export function MediaScreen({
   const [viewerIdx, setViewerIdx] = useState<number | null>(null)
   const [favSet, setFavSet] = useState<Set<number>>(new Set())
 
+  const availablePlatforms = useMemo(() => {
+    const countsMap = new Map<string, number>()
+    for (const c of chats) {
+      for (const s of getPlatformSourcesFromChat(c)) {
+        countsMap.set(s, (countsMap.get(s) || 0) + 1)
+      }
+    }
+    return Array.from(countsMap.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([slug, count]) => ({ slug, count }))
+  }, [chats])
+
+  const filteredChats = useMemo(() => {
+    if (!sourceFilter) return chats
+    return chats.filter((c) => getPlatformSourcesFromChat(c).includes(sourceFilter))
+  }, [chats, sourceFilter])
+
+  // Если выбранный чат не относится к выбранной платформе — сбрасываем выбор чата
+  useEffect(() => {
+    if (!sourceFilter || !targetId) return
+    const ok = filteredChats.some((c) => c.target_id === targetId)
+    if (!ok) setTargetId('')
+  }, [sourceFilter, targetId, filteredChats])
+
   useEffect(() => {
     const ctrl = new AbortController()
     setLoading(true)
@@ -58,6 +86,7 @@ export function MediaScreen({
       .getMediaGallery(
         {
           target_id: targetId || null,
+          source: sourceFilter || null,
           kind,
           offset: 0,
           limit: PAGE_LIMIT,
@@ -76,7 +105,7 @@ export function MediaScreen({
       })
       .finally(() => setLoading(false))
     return () => ctrl.abort()
-  }, [targetId, kind])
+  }, [targetId, sourceFilter, kind])
 
   async function loadMore() {
     if (loadingMore || items.length >= total) return
@@ -84,6 +113,7 @@ export function MediaScreen({
     try {
       const res = await api.getMediaGallery({
         target_id: targetId || null,
+        source: sourceFilter || null,
         kind,
         offset: items.length,
         limit: PAGE_LIMIT,
@@ -98,7 +128,10 @@ export function MediaScreen({
   }
 
   const visualItems = useMemo(
-    () => items.filter((m) => m.kind === 'photo' || m.kind === 'video' || m.kind === 'round_video' || m.kind === 'sticker'),
+    () =>
+      items.filter(
+        (m) => m.kind === 'photo' || m.kind === 'video' || m.kind === 'round_video' || m.kind === 'sticker',
+      ),
     [items],
   )
 
@@ -144,22 +177,44 @@ export function MediaScreen({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <header className="flex flex-wrap items-center gap-x-5 gap-y-3 border-b border-rule px-5 py-4 sm:px-8 lg:px-10">
+      <header className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-rule px-5 py-4 sm:px-8 lg:px-10">
         <h1 className="font-serif text-[26px] font-medium tracking-tight">Фото и видео</h1>
 
-        <select
-          value={targetId}
-          onChange={(e) => setTargetId(e.target.value)}
-          aria-label="Выбрать переписку"
-          className="h-9 max-w-[240px] cursor-pointer rounded-lg border border-rule bg-sheet px-2.5 text-[13.5px] text-ink outline-none focus:border-accent"
-        >
-          <option value="">Все переписки</option>
-          {chats.map((c) => (
-            <option key={c.target_id} value={c.target_id}>
-              {c.title}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          {availablePlatforms.length > 1 && (
+            <select
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+              aria-label="Выбрать платформу"
+              data-testid="media-platform-select"
+              className="h-9 max-w-[190px] cursor-pointer rounded-lg border border-rule bg-sheet px-2.5 text-[13.5px] text-ink outline-none focus:border-accent"
+            >
+              <option value="">Все платформы</option>
+              {availablePlatforms.map(({ slug, count }) => {
+                const info = getPlatformInfo(slug, customPlatforms)
+                return (
+                  <option key={slug} value={slug}>
+                    {info.label} ({count})
+                  </option>
+                )
+              })}
+            </select>
+          )}
+
+          <select
+            value={targetId}
+            onChange={(e) => setTargetId(e.target.value)}
+            aria-label="Выбрать переписку"
+            className="h-9 max-w-[240px] cursor-pointer rounded-lg border border-rule bg-sheet px-2.5 text-[13.5px] text-ink outline-none focus:border-accent"
+          >
+            <option value="">Все переписки</option>
+            {filteredChats.map((c) => (
+              <option key={c.target_id} value={c.target_id}>
+                {c.title}
+              </option>
+            ))}
+          </select>
+        </div>
 
         <div
           role="tablist"
@@ -285,7 +340,7 @@ export function MediaScreen({
                                 <span>{m.chat_title}</span>
                                 <span>·</span>
                                 <span>{formatFullDateTime(m.timestamp_utc)}</span>
-                                <SourceMark source={m.source} />
+                                <SourceMark source={m.source} customPlatforms={customPlatforms} />
                                 {m.size_bytes ? <span>· {formatBytes(m.size_bytes)}</span> : null}
                               </div>
                               {isAudio && (

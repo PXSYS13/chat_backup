@@ -1,9 +1,19 @@
-import React, { useEffect, useState } from 'react'
-import { AlertTriangle, BookText, Check, Download, FileSpreadsheet, FileText, FolderOpen } from 'lucide-react'
+import React, { useEffect, useMemo, useState } from 'react'
+import {
+  AlertTriangle,
+  BookText,
+  Check,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  FileText,
+  FolderOpen,
+} from 'lucide-react'
 import { api } from '../api'
-import type { ChatSummary } from '../types'
-import { formatChatsCount, formatMessagesCount } from '../utils'
-import { Button, PageHead } from '../components/Parts'
+import type { ChatSummary, PlatformMeta } from '../types'
+import { formatBytes, formatChatsCount, formatMessagesCount } from '../utils'
+import { getPlatformSourcesFromChat } from '../platforms'
+import { Button, PageHead, SourceMark } from '../components/Parts'
 
 const FORMATS: { ext: 'pdf' | 'txt' | 'csv'; label: string; text: string; icon: React.ElementType }[] = [
   { ext: 'pdf', label: 'PDF', text: 'Книга переписки для печати — с датами и фотографиями', icon: BookText },
@@ -14,16 +24,21 @@ const FORMATS: { ext: 'pdf' | 'txt' | 'csv'; label: string; text: string; icon: 
 export function ExportScreen({
   chats,
   initialTargetId,
+  customPlatforms,
+  diskBytes,
   onNotify,
 }: {
   chats: ChatSummary[]
   initialTargetId?: string | null
+  customPlatforms?: PlatformMeta[]
+  diskBytes?: number | null
   onNotify: (text: string, kind?: 'info' | 'success' | 'error') => void
 }) {
   const [scope, setScope] = useState<'all' | 'current'>(initialTargetId ? 'current' : 'all')
   const [selectedTarget, setSelectedTarget] = useState<string>(initialTargetId || chats[0]?.target_id || '')
   const [outputDir, setOutputDir] = useState('')
   const [portableBusy, setPortableBusy] = useState(false)
+  const [openingFolder, setOpeningFolder] = useState(false)
   const [portableDone, setPortableDone] = useState<{
     downloadUrl?: string
     filename?: string
@@ -33,6 +48,25 @@ export function ExportScreen({
 
   const [singleBusyFmt, setSingleBusyFmt] = useState<string | null>(null)
   const [singleMessage, setSingleMessage] = useState<{ ok: boolean; text: string } | null>(null)
+
+  // Подгружаем фактический объём архива для реалистичной оценки размера экспорта
+  const [fetchedDiskBytes, setFetchedDiskBytes] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (diskBytes != null && diskBytes > 0) return
+    let cancelled = false
+    api
+      .getHome()
+      .then((res) => {
+        if (!cancelled && res?.summary?.disk_bytes != null) {
+          setFetchedDiskBytes(res.summary.disk_bytes)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [diskBytes])
 
   useEffect(() => {
     if (initialTargetId) {
@@ -49,6 +83,33 @@ export function ExportScreen({
 
   const selectedChat = chats.find((c) => c.target_id === selectedTarget) || chats[0] || null
 
+  const sizeEstimates = useMemo(() => {
+    const totalMessages = chats.reduce((acc, c) => acc + Math.max(0, Number(c.message_count || 0)), 0)
+    const knownBytes = diskBytes && diskBytes > 0 ? diskBytes : fetchedDiskBytes
+    // Грубая оценка, если реальный размер диска не известен: ~1.8 КБ на сообщение с HTML/данными
+    const allBytes =
+      knownBytes && knownBytes > 0
+        ? knownBytes
+        : totalMessages > 0
+          ? Math.max(64 * 1024, totalMessages * 1800)
+          : null
+
+    let currentBytes: number | null = null
+    if (selectedChat) {
+      if (knownBytes && knownBytes > 0 && totalMessages > 0) {
+        const share = Math.max(0, Number(selectedChat.message_count || 0)) / totalMessages
+        currentBytes = Math.max(64 * 1024, Math.round(knownBytes * share))
+      } else if (selectedChat.message_count > 0) {
+        currentBytes = Math.max(64 * 1024, selectedChat.message_count * 1800)
+      }
+    }
+
+    return {
+      allLabel: allBytes != null ? `≈ ${formatBytes(allBytes)}` : null,
+      currentLabel: currentBytes != null ? `≈ ${formatBytes(currentBytes)}` : null,
+    }
+  }, [chats, selectedChat, diskBytes, fetchedDiskBytes])
+
   async function handleExportPortable() {
     if (portableBusy) return
     setPortableBusy(true)
@@ -62,10 +123,12 @@ export function ExportScreen({
         as_zip: !cleanDir,
         output_dir: cleanDir,
       })
+      const resolvedPath =
+        res.path || (res as { output_path?: string }).output_path || undefined
       setPortableDone({
         downloadUrl: res.download_url,
         filename: res.filename,
-        path: res.path,
+        path: resolvedPath,
       })
       if (res.download_url) {
         const a = document.createElement('a')
@@ -82,6 +145,21 @@ export function ExportScreen({
       onNotify(msg, 'error')
     } finally {
       setPortableBusy(false)
+    }
+  }
+
+  async function handleOpenExportFolder(folderPath: string) {
+    if (openingFolder) return
+    setOpeningFolder(true)
+    try {
+      const res = await api.openSystemFolder(folderPath)
+      if (!res.ok) {
+        onNotify(res.error || 'Не удалось открыть папку в проводнике', 'error')
+      }
+    } catch (err) {
+      onNotify((err as Error).message || 'Не удалось открыть папку в проводнике', 'error')
+    } finally {
+      setOpeningFolder(false)
     }
   }
 
@@ -157,6 +235,14 @@ export function ExportScreen({
                 <span className="flex-1 text-[14px] font-medium">
                   Весь архив{chats.length > 0 ? ` — ${formatChatsCount(chats.length)}` : ''}
                 </span>
+                {sizeEstimates.allLabel && (
+                  <span
+                    className="shrink-0 text-[12.5px] text-ink-3"
+                    title="Ориентировочная оценка размера экспорта"
+                  >
+                    {sizeEstimates.allLabel}
+                  </span>
+                )}
               </label>
 
               {chats.length > 0 && (
@@ -189,6 +275,14 @@ export function ExportScreen({
                       </option>
                     ))}
                   </select>
+                  {sizeEstimates.currentLabel && (
+                    <span
+                      className="shrink-0 text-[12.5px] text-ink-3"
+                      title="Ориентировочная оценка размера экспорта"
+                    >
+                      {sizeEstimates.currentLabel}
+                    </span>
+                  )}
                 </label>
               )}
             </fieldset>
@@ -239,6 +333,18 @@ export function ExportScreen({
                     >
                       <Download size={14} /> Скачать ещё раз
                     </a>
+                  )}
+                  {!portableDone.downloadUrl && portableDone.path && (
+                    <Button
+                      variant="line"
+                      size="sm"
+                      disabled={openingFolder}
+                      data-testid="btn-open-export-folder"
+                      onClick={() => void handleOpenExportFolder(portableDone.path!)}
+                    >
+                      <ExternalLink size={14} />
+                      {openingFolder ? 'Открываем…' : 'Открыть папку'}
+                    </Button>
                   )}
                 </div>
               )}
@@ -314,9 +420,13 @@ export function ExportScreen({
             </p>
           )}
           {selectedChat ? (
-            <p className="mt-3 text-[12.5px] text-ink-3">
-              Сохраняется переписка «{selectedChat.title}».
-            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-[12.5px] text-ink-3">
+              <span>Сохраняется переписка «{selectedChat.title}».</span>
+              <SourceMark
+                sources={getPlatformSourcesFromChat(selectedChat)}
+                customPlatforms={customPlatforms}
+              />
+            </div>
           ) : (
             <p className="mt-3 text-[12.5px] text-ink-3">
               Импортируйте хотя бы одну переписку, чтобы экспортировать её в PDF, TXT или CSV.

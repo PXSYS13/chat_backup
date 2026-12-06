@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "chatbk"
 version = "0.1.0"
-description = "Чат БК — локальный архив, поиск и просмотр переписок WhatsApp и Telegram"
+description = "Чат БК — локальный мультиплатформенный архив, поиск, просмотр и автобэкап переписок"
 license = { file = "LICENSE" }
 authors = [
     { name = "Дава (PXSYS13)" },
@@ -19,6 +19,9 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pyinstaller>=6.0",
+]
+telegram = [
+    "telethon>=1.36",
 ]
 
 [project.scripts]

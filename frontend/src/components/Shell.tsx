@@ -4,6 +4,7 @@ import {
   Search,
   FolderDown,
   Smartphone,
+  Plug,
   GitMerge,
   BarChart3,
   Archive,
@@ -25,12 +26,20 @@ export interface SidebarMeta {
   diskBytes: number | null
 }
 
+export interface SidebarSyncStatus {
+  activeConnections: number
+  activeRuns: number
+  hasError: boolean
+  paused?: boolean
+}
+
 type Props = {
   section: Section
   theme: Theme
   phoneActive: boolean
   phoneExpiresIn: number
   meta: SidebarMeta
+  syncStatus?: SidebarSyncStatus | null
   onNavigate: (s: Section) => void
   onToggleTheme: () => void
   children: React.ReactNode
@@ -42,12 +51,19 @@ export function Shell({
   phoneActive,
   phoneExpiresIn,
   meta,
+  syncStatus,
   onNavigate,
   onToggleTheme,
   children,
 }: Props) {
   const shortDir = shortenPath(meta.dataDir)
   const diskLabel = meta.diskBytes != null && meta.diskBytes > 0 ? ` · ${formatBytes(meta.diskBytes)}` : ''
+  const hasAutoSync = Boolean(syncStatus && syncStatus.activeConnections > 0)
+
+  const privacyLabel = hasAutoSync ? 'Локальная база · автобэкап' : 'Только на этом компьютере'
+  const privacyTitle = hasAutoSync
+    ? 'Архив хранится локально на этом компьютере. В сеть обращаются только включённые вами подключения по расписанию; телеметрии и облаков нет.'
+    : 'Сервер запущен только на 127.0.0.1. Нет телеметрии, облаков и сетевых запросов.'
 
   return (
     <div className={`${theme === 'dark' ? 'dark' : ''} h-full`}>
@@ -75,10 +91,10 @@ export function Shell({
             </div>
             <div
               className="mt-1 flex items-center gap-1.5 text-[11.5px] text-binding-ink-2"
-              title="Сервер запущен только на 127.0.0.1. Нет телеметрии, облаков и сетевых запросов."
+              title={privacyTitle}
             >
               <ShieldCheck size={13} strokeWidth={1.8} className="shrink-0" />
-              <span className="whitespace-nowrap">Только на этом компьютере</span>
+              <span className="whitespace-nowrap">{privacyLabel}</span>
             </div>
           </div>
 
@@ -97,16 +113,45 @@ export function Shell({
               />
             ))}
             <NavGroup label="Пополнить" />
-            {ADD.map((item) => (
-              <NavItem
-                key={item.id}
-                item={item}
-                active={section === item.id}
-                onNavigate={onNavigate}
-                live={item.id === 'phone' && phoneActive}
-                liveLabel={item.id === 'phone' && phoneActive ? formatCountdownMMSS(phoneExpiresIn) : undefined}
-              />
-            ))}
+            {ADD.map((item) => {
+              if (item.id === 'phone') {
+                return (
+                  <NavItem
+                    key={item.id}
+                    item={item}
+                    active={section === item.id}
+                    onNavigate={onNavigate}
+                    live={phoneActive}
+                    liveLabel={phoneActive ? formatCountdownMMSS(phoneExpiresIn) : undefined}
+                  />
+                )
+              }
+              if (item.id === 'connections') {
+                const running = Boolean(syncStatus && syncStatus.activeRuns > 0)
+                const hasError = Boolean(syncStatus && syncStatus.hasError)
+                const activeCount = syncStatus?.activeConnections ?? 0
+                const dotTone = running
+                  ? 'running'
+                  : hasError
+                    ? 'error'
+                    : activeCount > 0 && !syncStatus?.paused
+                      ? 'ok'
+                      : undefined
+                return (
+                  <NavItem
+                    key={item.id}
+                    item={item}
+                    active={section === item.id}
+                    onNavigate={onNavigate}
+                    statusDot={dotTone}
+                    badge={activeCount > 0 ? activeCount : undefined}
+                  />
+                )
+              }
+              return (
+                <NavItem key={item.id} item={item} active={section === item.id} onNavigate={onNavigate} />
+              )
+            })}
             <NavGroup label="Сохранить" />
             {KEEP.map((item) => (
               <NavItem key={item.id} item={item} active={section === item.id} onNavigate={onNavigate} />
@@ -144,6 +189,7 @@ function NavItem({
   live,
   liveLabel,
   badge,
+  statusDot,
   onNavigate,
 }: {
   item: { id: Section; label: string; icon: React.ElementType }
@@ -151,6 +197,7 @@ function NavItem({
   live?: boolean
   liveLabel?: string
   badge?: number
+  statusDot?: 'ok' | 'running' | 'error'
   onNavigate: (s: Section) => void
 }) {
   const Icon = item.icon
@@ -174,8 +221,22 @@ function NavItem({
           {liveLabel || 'активен'}
         </span>
       )}
-      {!live && badge != null && badge > 0 && (
-        <span className="ml-auto text-[11.5px] text-binding-ink-2">{badge}</span>
+      {!live && (statusDot || (badge != null && badge > 0)) && (
+        <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-binding-ink-2">
+          {statusDot && (
+            <span
+              className={`size-1.5 rounded-full ${
+                statusDot === 'running'
+                  ? 'cbk-pulse-dot bg-accent'
+                  : statusDot === 'error'
+                    ? 'bg-accent'
+                    : 'bg-ok'
+              }`}
+              aria-hidden="true"
+            />
+          )}
+          {badge != null && badge > 0 && <span>{badge}</span>}
+        </span>
       )}
     </button>
   )
@@ -193,6 +254,7 @@ const READ: { id: Section; label: string; icon: React.ElementType }[] = [
 const ADD: { id: Section; label: string; icon: React.ElementType }[] = [
   { id: 'import', label: 'Импорт', icon: FolderDown },
   { id: 'phone', label: 'С телефона', icon: Smartphone },
+  { id: 'connections', label: 'Подключения', icon: Plug },
   { id: 'merge', label: 'Объединить', icon: GitMerge },
 ]
 

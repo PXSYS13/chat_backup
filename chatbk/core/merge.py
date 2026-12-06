@@ -8,14 +8,10 @@ from typing import Any
 
 from chatbk.core.db import ArchiveDB
 from chatbk.core.dedup import normalize_ru
+from chatbk.core.platforms import format_source_label
 
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _GENERIC_SELF_NAMES = frozenset({"you", "me", "вы", "я", "saved messages", "избранное"})
-
-_SOURCE_LABELS = {
-    "whatsapp": "WhatsApp",
-    "telegram": "Telegram",
-}
 
 
 def _clean_tokens(text: str) -> list[str]:
@@ -108,6 +104,32 @@ def _participant_similarity(authors_a: set[str], authors_b: set[str]) -> float:
     return (2.0 * matched) / (len(authors_a) + len(authors_b))
 
 
+def _compute_time_bounds(
+    chat_a: dict[str, Any],
+    chat_b: dict[str, Any],
+) -> tuple[int | None, int | None, int | None, int | None]:
+    a_first = chat_a.get("first_timestamp_utc")
+    a_last = chat_a.get("last_timestamp_utc")
+    b_first = chat_b.get("first_timestamp_utc")
+    b_last = chat_b.get("last_timestamp_utc")
+
+    firsts = [int(t) for t in (a_first, b_first) if t is not None]
+    lasts = [int(t) for t in (a_last, b_last) if t is not None]
+    combined_first = min(firsts) if firsts else None
+    combined_last = max(lasts) if lasts else None
+
+    overlap_start: int | None = None
+    overlap_end: int | None = None
+    if a_first is not None and a_last is not None and b_first is not None and b_last is not None:
+        o_start = max(int(a_first), int(b_first))
+        o_end = min(int(a_last), int(b_last))
+        if o_start <= o_end:
+            overlap_start = o_start
+            overlap_end = o_end
+
+    return combined_first, combined_last, overlap_start, overlap_end
+
+
 def suggest_merges(db: ArchiveDB) -> list[dict[str, Any]]:
     """Suggest candidate chat pairs for merging based on normalized title & participants."""
     raw_chats = db.list_raw_chats()
@@ -115,14 +137,18 @@ def suggest_merges(db: ArchiveDB) -> list[dict[str, Any]]:
     if len(unmerged) < 2:
         return []
 
+    custom_map = db.get_custom_platform_map()
+
+    # Single batched SQL query eliminates the N+1 per-chat author lookup bottleneck.
+    unmerged_ids = [int(c["id"]) for c in unmerged]
+    raw_authors_map = db.list_authors_by_chat(unmerged_ids)
+
     authors_by_chat: dict[int, set[str]] = {}
     author_chat_freq: dict[str, int] = {}
-    for chat in unmerged:
-        cid = int(chat["id"])
-        authors_info = db.list_authors(f"c:{cid}")
+    for cid in unmerged_ids:
         clean_set: set[str] = set()
-        for entry in authors_info:
-            cleaned = _clean_text(str(entry.get("author") or ""))
+        for raw_auth in raw_authors_map.get(cid, ()):
+            cleaned = _clean_text(str(raw_auth or ""))
             if cleaned and cleaned not in _GENERIC_SELF_NAMES:
                 clean_set.add(cleaned)
         authors_by_chat[cid] = clean_set
@@ -130,7 +156,7 @@ def suggest_merges(db: ArchiveDB) -> list[dict[str, Any]]:
             author_chat_freq[auth] = author_chat_freq.get(auth, 0) + 1
 
     # Ignore the archive owner's own name when it appears across most chats
-    # (require >= 3 chats so a peer shared across 1 WA + 1 TG chat is never filtered out).
+    # (require >= 3 chats so a peer shared across 2 cross-platform chats is never filtered out).
     frequent_self: set[str] = set()
     if len(unmerged) >= 3:
         threshold = max(3, int(len(unmerged) * 0.6 + 0.999))
@@ -183,11 +209,7 @@ def suggest_merges(db: ArchiveDB) -> list[dict[str, Any]]:
             if combined < min_score:
                 continue
 
-            src_names = " и ".join(
-                dict.fromkeys(
-                    _SOURCE_LABELS.get(s, s) for s in (src_a, src_b)
-                )
-            )
+            src_names = format_source_label((src_a, src_b), custom_map, sep=" и ")
             if title_sim >= 0.99:
                 reason = f"Одинаковое название чата ({src_names})"
             elif title_sim >= 0.72 and part_sim >= 0.4:
@@ -199,12 +221,18 @@ def suggest_merges(db: ArchiveDB) -> list[dict[str, Any]]:
             else:
                 reason = f"Совпадающие участники переписки ({src_names})"
 
+            first_ts, last_ts, overlap_start, overlap_end = _compute_time_bounds(chat_a, chat_b)
+
             suggestions.append(
                 {
                     "chat_ids": [id_a, id_b],
                     "suggested_title": _pick_suggested_title(chat_a, chat_b),
                     "score": round(min(1.0, combined), 3),
                     "reason": reason,
+                    "first_timestamp_utc": first_ts,
+                    "last_timestamp_utc": last_ts,
+                    "overlap_start_utc": overlap_start,
+                    "overlap_end_utc": overlap_end,
                     "chats": [chat_a, chat_b],
                 }
             )

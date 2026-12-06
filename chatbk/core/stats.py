@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 from chatbk.core.db import ArchiveDB
 from chatbk.core.dedup import normalize_ru
+from chatbk.core.platforms import get_platform_meta
 
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 _WORD_RE = re.compile(r"[а-яa-z]{3,}")
 
@@ -34,8 +36,8 @@ _STOPWORDS: frozenset[str] = frozenset(
         "них", "ним", "нами", "вами", "мне", "мной", "нас", "вас", "него", "нее",
         "нему", "ней", "ему", "ими", "сам", "сама", "сами", "кто", "кого", "кому",
         "чем", "чего", "чему", "того", "том", "той", "тем", "тех", "также",
-        "лишь", "ведь", "хотя", "раз", "два", "три", "ему", "нее", "них", "себе",
-        "собой", "него", "эту", "этих", "один", "одна", "одно", "одни", "другой",
+        "лишь", "ведь", "хотя", "раз", "два", "три", "себе", "собой", "эту",
+        "один", "одна", "одно", "одни", "другой",
         "такой", "такая", "такие", "такое", "будто", "словно", "именно", "прямо",
         "типа", "вроде", "короче", "ладно", "давай", "потому", "поэтому", "значит",
         "кажется", "вообще", "конечно", "наверное", "кстати", "совсем", "почти",
@@ -53,6 +55,10 @@ _STOPWORDS: frozenset[str] = frozenset(
         "org", "net", "here", "there", "now", "well", "got", "get", "going",
     }
 )
+
+
+def _unix_sec_to_dt(ts: int) -> datetime:
+    return _EPOCH_UTC + timedelta(seconds=int(ts))
 
 
 def _truncate_label(text: str, max_chars: int) -> str:
@@ -94,15 +100,15 @@ def render_authors_svg(by_author: list[dict[str, Any]], max_items: int = 12) -> 
     max_val = max(int(item["count"]) for item in items) or 1
 
     palette = (
-        "#2563eb", "#0ea5e9", "#10b981", "#8b5cf6",
-        "#f59e0b", "#ec4899", "#14b8a6", "#6366f1",
+        "#7a2e3b", "#2c7350", "#2d6596", "#6c4b94",
+        "#a85d22", "#9e3c63", "#2d6a6a", "#52549c",
     )
 
     parts: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
         f'width="100%" role="img" aria-label="Сообщения по авторам">',
-        '<style>.a-lbl{font:13px system-ui,-apple-system,Segoe UI,sans-serif;fill:#1e293b}'
-        '.a-val{font:12px system-ui,-apple-system,Segoe UI,sans-serif;fill:#475569}</style>',
+        '<style>.a-lbl{font:13px system-ui,-apple-system,Segoe UI,sans-serif;fill:#1b1b1f}'
+        '.a-val{font:12px system-ui,-apple-system,Segoe UI,sans-serif;fill:#4f5057}</style>',
     ]
 
     for idx, item in enumerate(items):
@@ -117,7 +123,7 @@ def render_authors_svg(by_author: list[dict[str, Any]], max_items: int = 12) -> 
             f'<text class="a-lbl" x="{label_w - 10}" y="{y + 16}" text-anchor="end">{name}</text>'
         )
         parts.append(
-            f'<rect x="{label_w}" y="{y + 4}" width="{bar_max_w}" height="16" rx="4" fill="#e2e8f0"/>'
+            f'<rect x="{label_w}" y="{y + 4}" width="{bar_max_w}" height="16" rx="4" fill="#e8e8e4"/>'
         )
         parts.append(
             f'<rect x="{label_w}" y="{y + 4}" width="{bar_w}" height="16" rx="4" fill="{color}">'
@@ -154,8 +160,8 @@ def render_daily_svg(by_day: list[dict[str, Any]], max_bars: int = 60) -> str:
     parts: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
         f'width="100%" role="img" aria-label="Активность по дням">',
-        '<style>.d-ax{font:11px system-ui,-apple-system,Segoe UI,sans-serif;fill:#64748b}'
-        '.d-grid{stroke:#e2e8f0;stroke-width:1}</style>',
+        '<style>.d-ax{font:11px system-ui,-apple-system,Segoe UI,sans-serif;fill:#74757c}'
+        '.d-grid{stroke:#e8e8e4;stroke-width:1}</style>',
         f'<line class="d-grid" x1="{pad_left}" y1="{pad_top}" x2="{width - pad_right}" y2="{pad_top}"/>',
         f'<line class="d-grid" x1="{pad_left}" y1="{pad_top + plot_h / 2:.1f}" '
         f'x2="{width - pad_right}" y2="{pad_top + plot_h / 2:.1f}"/>',
@@ -175,7 +181,7 @@ def render_daily_svg(by_day: list[dict[str, Any]], max_bars: int = 60) -> str:
         if bh > 0:
             parts.append(
                 f'<rect x="{bx:.1f}" y="{by:.1f}" width="{bar_w:.1f}" height="{max(1.5, bh):.1f}" '
-                f'rx="2" fill="#2563eb"><title>{day_lbl}: {cnt}</title></rect>'
+                f'rx="2" fill="#7a2e3b"><title>{day_lbl}: {cnt}</title></rect>'
             )
 
     # First, middle, last date labels on X axis
@@ -214,8 +220,8 @@ def render_hourly_svg(by_hour: list[dict[str, Any]]) -> str:
     parts: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
         f'width="100%" role="img" aria-label="Активность по часам суток">',
-        '<style>.h-ax{font:11px system-ui,-apple-system,Segoe UI,sans-serif;fill:#64748b}'
-        '.h-grid{stroke:#e2e8f0;stroke-width:1}</style>',
+        '<style>.h-ax{font:11px system-ui,-apple-system,Segoe UI,sans-serif;fill:#74757c}'
+        '.h-grid{stroke:#e8e8e4;stroke-width:1}</style>',
         f'<line class="h-grid" x1="{pad_left}" y1="{pad_top}" x2="{width - pad_right}" y2="{pad_top}"/>',
         f'<line class="h-grid" x1="{pad_left}" y1="{pad_top + plot_h}" '
         f'x2="{width - pad_right}" y2="{pad_top + plot_h}"/>',
@@ -233,7 +239,7 @@ def render_hourly_svg(by_hour: list[dict[str, Any]]) -> str:
         if bh > 0:
             parts.append(
                 f'<rect x="{bx:.1f}" y="{by:.1f}" width="{bar_w:.1f}" height="{max(1.5, bh):.1f}" '
-                f'rx="2" fill="#0ea5e9"><title>{hour:02d}:00 — {cnt}</title></rect>'
+                f'rx="2" fill="#2d6596"><title>{hour:02d}:00 — {cnt}</title></rect>'
             )
         if hour % 3 == 0 or hour == 23:
             parts.append(
@@ -244,11 +250,17 @@ def render_hourly_svg(by_hour: list[dict[str, Any]]) -> str:
     return "".join(parts)
 
 
-def compute_chat_stats(db: ArchiveDB, target_id: str) -> dict[str, Any]:
+def compute_chat_stats(
+    db: ArchiveDB,
+    target_id: str,
+    source: str | None = None,
+) -> dict[str, Any]:
     """Stream all messages of ``target_id`` (``c:<id>``, ``g:<id>``, or ``all``) and compute stats + SVGs."""
     clean_target = (target_id or "").strip()
     if clean_target.lower() == "all":
         clean_target = "all"
+
+    custom_map = db.get_custom_platform_map()
 
     total_messages = 0
     first_date: str | None = None
@@ -260,12 +272,18 @@ def compute_chat_stats(db: ArchiveDB, target_id: str) -> dict[str, Any]:
     weekday_counts: list[int] = [0] * 7
     media_kind_counts: Counter[str] = Counter()
     word_counts: Counter[str] = Counter()
+    source_counts: Counter[str] = Counter()
+    source_chat_ids: dict[str, set[int]] = {}
 
-    for msg in db.iter_all_messages(clean_target):
+    for msg in db.iter_all_messages(
+        clean_target,
+        include_reply_previews=False,
+        source=source,
+    ):
         total_messages += 1
 
         ts = int(msg["timestamp_utc"])
-        dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+        dt = _unix_sec_to_dt(ts)
         day_str = dt.strftime("%Y-%m-%d")
 
         if first_date is None or day_str < first_date:
@@ -276,6 +294,12 @@ def compute_chat_stats(db: ArchiveDB, target_id: str) -> dict[str, Any]:
         day_counts[day_str] += 1
         hour_counts[dt.hour] += 1
         weekday_counts[dt.weekday()] += 1
+
+        src = str(msg.get("source") or "generic")
+        source_counts[src] += 1
+        cid = msg.get("chat_id")
+        if cid is not None:
+            source_chat_ids.setdefault(src, set()).add(int(cid))
 
         author = (msg.get("author") or "").strip()
         if author:
@@ -313,6 +337,17 @@ def compute_chat_stats(db: ArchiveDB, target_id: str) -> dict[str, Any]:
         {"word": word, "count": count}
         for word, count in sorted(word_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:30]
     ]
+    by_source = [
+        {
+            "source": src,
+            "label": get_platform_meta(src, custom_map).display_name,
+            "messages": cnt,
+            "count": cnt,
+            "chats": len(source_chat_ids.get(src, ())),
+            "percent": round((cnt / total_messages) * 100.0, 1) if total_messages > 0 else 0.0,
+        }
+        for src, cnt in sorted(source_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
 
     return {
         "total_messages": total_messages,
@@ -323,6 +358,7 @@ def compute_chat_stats(db: ArchiveDB, target_id: str) -> dict[str, Any]:
         "by_hour": by_hour,
         "by_weekday": by_weekday,
         "by_media_kind": by_media_kind,
+        "by_source": by_source,
         "top_words": top_words,
         "svg": {
             "authors": render_authors_svg(by_author),

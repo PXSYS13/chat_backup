@@ -31,6 +31,194 @@ _ALREADY_COMPRESSED_EXTS = frozenset(
 
 SEARCH_CHUNK_SIZE = 2000
 
+_BUILTIN_PLATFORMS: dict[str, dict[str, str]] = {
+    "whatsapp": {
+        "slug": "whatsapp",
+        "label": "WhatsApp",
+        "short": "WA",
+        "color_light": "#2c7350",
+        "color_dark": "#86c3a1",
+    },
+    "telegram": {
+        "slug": "telegram",
+        "label": "Telegram",
+        "short": "TG",
+        "color_light": "#2d6596",
+        "color_dark": "#8fb9e2",
+    },
+    "vk": {
+        "slug": "vk",
+        "label": "ВКонтакте",
+        "short": "VK",
+        "color_light": "#2b5b9e",
+        "color_dark": "#85b2ec",
+    },
+    "discord": {
+        "slug": "discord",
+        "label": "Discord",
+        "short": "DC",
+        "color_light": "#52549c",
+        "color_dark": "#a6a8e8",
+    },
+    "instagram": {
+        "slug": "instagram",
+        "label": "Instagram",
+        "short": "IG",
+        "color_light": "#9e3c63",
+        "color_dark": "#e394b3",
+    },
+    "facebook": {
+        "slug": "facebook",
+        "label": "Messenger",
+        "short": "FB",
+        "color_light": "#34609a",
+        "color_dark": "#8cb5e6",
+    },
+    "viber": {
+        "slug": "viber",
+        "label": "Viber",
+        "short": "VB",
+        "color_light": "#6c4b94",
+        "color_dark": "#bc9fe0",
+    },
+    "signal": {
+        "slug": "signal",
+        "label": "Signal",
+        "short": "SG",
+        "color_light": "#2d5f9e",
+        "color_dark": "#8bb6eb",
+    },
+    "twitter": {
+        "slug": "twitter",
+        "label": "X (Twitter)",
+        "short": "X",
+        "color_light": "#474a52",
+        "color_dark": "#b4b7bf",
+    },
+    "slack": {
+        "slug": "slack",
+        "label": "Slack",
+        "short": "SL",
+        "color_light": "#784369",
+        "color_dark": "#d298c1",
+    },
+    "ok": {
+        "slug": "ok",
+        "label": "Одноклассники",
+        "short": "OK",
+        "color_light": "#a85d22",
+        "color_dark": "#e4a772",
+    },
+    "generic": {
+        "slug": "generic",
+        "label": "CSV / JSON",
+        "short": "Файл",
+        "color_light": "#5b5f66",
+        "color_dark": "#b0b4bc",
+    },
+}
+
+_PLATFORM_ALIASES: dict[str, str] = {
+    "x": "twitter",
+    "x.com": "twitter",
+    "messenger": "facebook",
+    "fb": "facebook",
+    "vkontakte": "vk",
+    "ok.ru": "ok",
+    "odnoklassniki": "ok",
+    "wa": "whatsapp",
+    "tg": "telegram",
+    "csv": "generic",
+    "json": "generic",
+}
+
+_SELF_AUTHOR_NAMES = frozenset({"я", "вы", "you", "me"})
+
+
+def _normalize_platform_slug(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    if not s:
+        return ""
+    return _PLATFORM_ALIASES.get(s, s)
+
+
+def _format_custom_platform_label(slug: str) -> str:
+    clean = slug[7:] if slug.startswith("custom:") else slug
+    clean = clean.replace("_", " ").replace("-", " ").strip()
+    if not clean:
+        return "Источник"
+    return clean[0].upper() + clean[1:]
+
+
+def _collect_custom_platforms_meta(db: ArchiveDB) -> dict[str, dict[str, str]]:
+    """Read custom platform definitions from DB if supported (safe when schema is older)."""
+    fn = getattr(db, "list_custom_platforms", None)
+    if not callable(fn):
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    try:
+        rows = fn()
+    except Exception:
+        return {}
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        slug = _normalize_platform_slug(row.get("slug"))
+        if not slug:
+            continue
+        label = str(
+            row.get("display_name") or row.get("label") or row.get("name") or _format_custom_platform_label(slug)
+        ).strip()
+        short = str(row.get("short_label") or row.get("short") or label[:4]).strip()
+        entry: dict[str, str] = {"slug": slug, "label": label, "short": short}
+        if row.get("color_light"):
+            entry["color_light"] = str(row["color_light"])
+        if row.get("color_dark"):
+            entry["color_dark"] = str(row["color_dark"])
+        out[slug] = entry
+    return out
+
+
+def _resolve_platform_meta(slug: str, custom_map: dict[str, dict[str, str]]) -> dict[str, str]:
+    norm = _normalize_platform_slug(slug)
+    if norm in _BUILTIN_PLATFORMS:
+        return dict(_BUILTIN_PLATFORMS[norm])
+    if norm in custom_map:
+        return dict(custom_map[norm])
+    label = _format_custom_platform_label(norm or str(slug))
+    return {
+        "slug": norm or str(slug),
+        "label": label,
+        "short": label[:4].upper() if len(label) <= 4 else label[:3],
+    }
+
+
+def _detect_is_from_me(msg: dict[str, Any]) -> bool:
+    """Detect whether a message is outgoing ('me') from metadata or standard self-author labels."""
+    extra = msg.get("extra")
+    if isinstance(extra, dict):
+        for key in ("is_from_me", "from_me", "is_outgoing", "outgoing", "out"):
+            if key in extra and extra[key] is not None:
+                val = extra[key]
+                if isinstance(val, bool):
+                    return val
+                if isinstance(val, (int, float)):
+                    return val != 0
+                if isinstance(val, str):
+                    low = val.strip().lower()
+                    if low in ("1", "true", "yes", "me", "out", "outgoing"):
+                        return True
+                    if low in ("0", "false", "no", "in", "incoming"):
+                        return False
+        role = str(extra.get("sender_role") or extra.get("direction") or "").strip().lower()
+        if role in ("me", "self", "outgoing", "owner", "out"):
+            return True
+        if role in ("other", "incoming", "peer", "in"):
+            return False
+
+    author_low = str(msg.get("author") or "").strip().lower()
+    return author_low in _SELF_AUTHOR_NAMES
+
 
 def _safe_js_json(obj: Any) -> str:
     """Serialize obj to JSON safe for embedding inside <script> or external .js files."""
@@ -148,10 +336,23 @@ def _build_portable_folder(
     search_buf: list[list[Any]] = []
     search_chunk_idx = 0
     total_messages = 0
+    custom_platforms = _collect_custom_platforms_meta(db)
+    platforms_manifest: dict[str, dict[str, str]] = {}
+
+    def _register_platform(raw_slug: Any) -> str:
+        norm = _normalize_platform_slug(raw_slug)
+        if norm and norm not in platforms_manifest:
+            platforms_manifest[norm] = _resolve_platform_meta(norm, custom_platforms)
+        return norm
 
     for chat in chats:
         target_id = str(chat["target_id"])
         safe_id = _safe_chat_id(target_id)
+        chat_sources = list(
+            dict.fromkeys(
+                s for s in (_register_platform(src) for src in (chat.get("sources") or [])) if s
+            )
+        )
 
         chunk_buf: list[dict[str, Any]] = []
         chunk_idx = 0
@@ -180,12 +381,14 @@ def _build_portable_folder(
             else:
                 rp = None
 
+            msg_source = _register_platform(msg.get("source"))
             compact_msg: dict[str, Any] = {
                 "id": mid,
-                "source": msg.get("source") or "",
+                "source": msg_source,
                 "ts": int(msg["timestamp_utc"]),
                 "iso": msg.get("timestamp_iso") or "",
                 "author": msg.get("author") or "",
+                "mine": _detect_is_from_me(msg),
                 "text": msg.get("text") or "",
                 "entities": msg.get("entities") or [],
                 "type": msg.get("type") or "text",
@@ -252,7 +455,7 @@ def _build_portable_folder(
                 "target_id": target_id,
                 "safe_id": safe_id,
                 "title": chat.get("title") or target_id,
-                "sources": list(chat.get("sources") or []),
+                "sources": chat_sources,
                 "chat_type": chat.get("chat_type") or "personal",
                 "message_count": msg_count,
                 "chunk_count": chunk_idx,
@@ -275,6 +478,7 @@ def _build_portable_folder(
         "total_messages": total_messages,
         "total_media": len(copied_media),
         "search_chunks": search_chunk_idx,
+        "platforms": platforms_manifest,
         "chats": manifest_chats,
     }
     manifest_path = safe_fs_path(data_dir / "manifest.js")
@@ -373,6 +577,30 @@ _PORTABLE_INDEX_HTML = r"""<!DOCTYPE html>
   --wa-soft: #e5f0ea;
   --tg: #2d6596;
   --tg-soft: #e6eef6;
+  --src-whatsapp: #2c7350;
+  --src-whatsapp-soft: #e5f0ea;
+  --src-telegram: #2d6596;
+  --src-telegram-soft: #e6eef6;
+  --src-vk: #2b5b9e;
+  --src-vk-soft: #e5edf8;
+  --src-discord: #52549c;
+  --src-discord-soft: #ececf8;
+  --src-instagram: #9e3c63;
+  --src-instagram-soft: #f8e9ef;
+  --src-facebook: #34609a;
+  --src-facebook-soft: #e7eef7;
+  --src-viber: #6c4b94;
+  --src-viber-soft: #efeaf6;
+  --src-signal: #2d5f9e;
+  --src-signal-soft: #e6eef8;
+  --src-twitter: #474a52;
+  --src-twitter-soft: #ececef;
+  --src-slack: #784369;
+  --src-slack-soft: #f3e9f0;
+  --src-ok: #a85d22;
+  --src-ok-soft: #f8eee5;
+  --src-generic: #5b5f66;
+  --src-generic-soft: #eeeeef;
   --ok: #2c7350;
   --mark: #fbe3a1;
   --warn-bg: #f7efe2;
@@ -417,6 +645,30 @@ _PORTABLE_INDEX_HTML = r"""<!DOCTYPE html>
   --wa-soft: #1f2c25;
   --tg: #8fb9e2;
   --tg-soft: #1e2733;
+  --src-whatsapp: #86c3a1;
+  --src-whatsapp-soft: #1f2c25;
+  --src-telegram: #8fb9e2;
+  --src-telegram-soft: #1e2733;
+  --src-vk: #85b2ec;
+  --src-vk-soft: #1d2738;
+  --src-discord: #a6a8e8;
+  --src-discord-soft: #242538;
+  --src-instagram: #e394b3;
+  --src-instagram-soft: #37202b;
+  --src-facebook: #8cb5e6;
+  --src-facebook-soft: #1e2836;
+  --src-viber: #bc9fe0;
+  --src-viber-soft: #292135;
+  --src-signal: #8bb6eb;
+  --src-signal-soft: #1d2736;
+  --src-twitter: #b4b7bf;
+  --src-twitter-soft: #26272c;
+  --src-slack: #d298c1;
+  --src-slack-soft: #31212d;
+  --src-ok: #e4a772;
+  --src-ok-soft: #36261a;
+  --src-generic: #b0b4bc;
+  --src-generic-soft: #27282d;
   --ok: #86c3a1;
   --mark: #6a5520;
   --warn-bg: #2c2419;
@@ -559,6 +811,10 @@ html, body {
   overflow: hidden;
 }
 
+.workspace.single-chat .sidebar {
+  display: none;
+}
+
 /* Book-Binding Left Sidebar */
 .sidebar {
   width: 260px;
@@ -572,8 +828,52 @@ html, body {
   flex-shrink: 0;
 }
 
+.sidebar[hidden] {
+  display: none;
+}
+
 .sidebar-controls {
   padding: 14px 12px 10px;
+}
+
+.platform-filter {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  margin-top: 9px;
+  padding-bottom: 2px;
+}
+
+.platform-filter[hidden] {
+  display: none;
+}
+
+.pf-pill {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--binding-ink-2);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.pf-pill:hover {
+  background: var(--binding-hover);
+  color: var(--binding-ink);
+}
+
+.pf-pill.active {
+  background: var(--sheet);
+  color: var(--ink);
+  border-color: var(--binding-rule);
+  box-shadow: 0 1px 0 var(--rule);
 }
 
 .search-box-wrap {
@@ -771,9 +1071,50 @@ html, body {
   flex-shrink: 0;
 }
 
-.source-wa { color: var(--wa); }
-.source-tg { color: var(--tg); }
+.source-wa, .source-plat-whatsapp { color: var(--src-whatsapp); }
+.source-tg, .source-plat-telegram { color: var(--src-telegram); }
+.source-plat-vk { color: var(--src-vk); }
+.source-plat-discord { color: var(--src-discord); }
+.source-plat-instagram { color: var(--src-instagram); }
+.source-plat-facebook { color: var(--src-facebook); }
+.source-plat-viber { color: var(--src-viber); }
+.source-plat-signal { color: var(--src-signal); }
+.source-plat-twitter { color: var(--src-twitter); }
+.source-plat-slack { color: var(--src-slack); }
+.source-plat-ok { color: var(--src-ok); }
+.source-plat-generic { color: var(--src-generic); }
+.source-plat-custom-0 { color: var(--author-0); }
+.source-plat-custom-1 { color: var(--author-1); }
+.source-plat-custom-2 { color: var(--author-2); }
+.source-plat-custom-3 { color: var(--author-3); }
+.source-plat-custom-4 { color: var(--author-4); }
+.source-plat-custom-5 { color: var(--author-5); }
+.source-plat-custom-color { color: var(--plat-light, var(--ink-2)); }
+[data-theme="dark"] .source-plat-custom-color { color: var(--plat-dark, var(--plat-light, var(--ink-2))); }
 .source-sep { color: var(--ink-3); }
+
+.btn-select {
+  height: 32px;
+  max-width: 156px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--rule);
+  background: var(--sheet);
+  color: var(--ink-2);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+}
+
+.btn-select:focus {
+  border-color: var(--accent);
+}
+
+.btn-select[hidden] {
+  display: none;
+}
 
 /* Main Reading Column */
 .main {
@@ -882,6 +1223,25 @@ html, body {
   align-items: flex-start;
   max-width: 84%;
   padding: 2px 0;
+}
+
+.msg-wrap.mine {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.msg-wrap.mine .bubble {
+  background: var(--mine);
+  border-color: transparent;
+  border-radius: 16px 16px 5px 16px;
+}
+
+.msg-wrap.mine .bubble.highlight {
+  border-color: var(--accent);
+}
+
+.msg-wrap.mine .media-stack {
+  align-items: flex-end;
 }
 
 .msg-wrap.system-wrap {
@@ -1614,8 +1974,8 @@ mark {
     </div>
   </header>
 
-  <div class="workspace">
-    <aside class="sidebar">
+  <div class="workspace" id="workspace">
+    <aside class="sidebar" id="sidebar">
       <div class="sidebar-controls">
         <label class="search-box-wrap">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1624,6 +1984,7 @@ mark {
           </svg>
           <input id="chatFilter" type="search" placeholder="Поиск чата...">
         </label>
+        <div class="platform-filter scroll-thin" id="platformFilter" aria-label="Фильтр по платформе" hidden></div>
       </div>
       <div class="chat-list scroll-thin" id="chatList"></div>
     </aside>
@@ -1635,6 +1996,7 @@ mark {
           <div class="topbar-sub" id="chatSub">Загрузка архива...</div>
         </div>
         <div class="topbar-actions">
+          <select class="btn-select" id="meAuthorSelect" title="Отметить свои сообщения справа" aria-label="Отметить свои сообщения справа" hidden></select>
           <button type="button" class="btn" id="btnSearchToggle">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="11" cy="11" r="8"/>
@@ -1717,8 +2079,11 @@ mark {
 
   var state = {
     manifest: null,
+    platforms: {},
     chatsById: {},
     activeChatId: null,
+    activePlatformFilter: "all",
+    meAuthorByChat: {},
     chunkCache: {},       // key "tid#idx" -> messages[]
     chunkWaiters: {},     // key -> [cb]
     loadedWindow: [],     // sorted chunk indices currently rendered
@@ -1730,6 +2095,35 @@ mark {
     expanding: false
   };
 
+  var BUILTIN_PLATFORMS = {
+    whatsapp:  { slug: "whatsapp",  label: "WhatsApp",      short: "WA" },
+    telegram:  { slug: "telegram",  label: "Telegram",      short: "TG" },
+    vk:        { slug: "vk",        label: "ВКонтакте",     short: "VK" },
+    discord:   { slug: "discord",   label: "Discord",       short: "DC" },
+    instagram: { slug: "instagram", label: "Instagram",     short: "IG" },
+    facebook:  { slug: "facebook",  label: "Messenger",     short: "FB" },
+    viber:     { slug: "viber",     label: "Viber",         short: "VB" },
+    signal:    { slug: "signal",    label: "Signal",        short: "SG" },
+    twitter:   { slug: "twitter",   label: "X (Twitter)",   short: "X"  },
+    slack:     { slug: "slack",     label: "Slack",         short: "SL" },
+    ok:        { slug: "ok",        label: "Одноклассники", short: "OK" },
+    generic:   { slug: "generic",   label: "CSV / JSON",    short: "Файл" }
+  };
+
+  var PLATFORM_ALIASES = {
+    x: "twitter",
+    "x.com": "twitter",
+    messenger: "facebook",
+    fb: "facebook",
+    vkontakte: "vk",
+    "ok.ru": "ok",
+    odnoklassniki: "ok",
+    wa: "whatsapp",
+    tg: "telegram",
+    csv: "generic",
+    json: "generic"
+  };
+
   var RU_MONTHS = [
     "января", "февраля", "марта", "апреля", "мая", "июня",
     "июля", "августа", "сентября", "октября", "ноября", "декабря"
@@ -1739,6 +2133,19 @@ mark {
   window.__CHATBK_MANIFEST__ = function (data) {
     state.manifest = data;
     state.chatsById = {};
+    state.platforms = {};
+    var k;
+    for (k in BUILTIN_PLATFORMS) {
+      if (Object.prototype.hasOwnProperty.call(BUILTIN_PLATFORMS, k)) {
+        state.platforms[k] = BUILTIN_PLATFORMS[k];
+      }
+    }
+    var mPlats = (data && data.platforms) || {};
+    for (k in mPlats) {
+      if (Object.prototype.hasOwnProperty.call(mPlats, k)) {
+        state.platforms[normPlatformSlug(k)] = mPlats[k];
+      }
+    }
     (data.chats || []).forEach(function (c) { state.chatsById[c.target_id] = c; });
   };
 
@@ -1808,7 +2215,7 @@ mark {
 
   function formatDateRu(ts) {
     var d = new Date(ts * 1000);
-    return d.getUTCDate() + " " + RU_MONTHS[d.getUTCMonth()] + " " + d.getUTCFullYear();
+    return d.getDate() + " " + RU_MONTHS[d.getMonth()] + " " + d.getFullYear();
   }
 
   function formatIsoDateRu(isoStr) {
@@ -1816,17 +2223,98 @@ mark {
     var ms = Date.parse(isoStr);
     if (isNaN(ms)) return "";
     var d = new Date(ms);
-    return d.getUTCDate() + " " + RU_MONTHS[d.getUTCMonth()] + " " + d.getUTCFullYear();
+    return d.getDate() + " " + RU_MONTHS[d.getMonth()] + " " + d.getFullYear();
   }
 
-  function formatTimeUtc(ts) {
+  function formatTimeLocal(ts) {
     var d = new Date(ts * 1000);
-    return String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0");
+    try {
+      return d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", hour12: false });
+    } catch (e) {
+      return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    }
+  }
+
+  function formatFullDateTimeLocal(ts) {
+    return formatDateRu(ts) + ", " + formatTimeLocal(ts);
   }
 
   function dayKey(ts) {
     var d = new Date(ts * 1000);
-    return d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0") + "-" + String(d.getUTCDate()).padStart(2, "0");
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+
+  function parseLocalDateBoundary(ymdStr, endOfDay) {
+    if (!ymdStr) return null;
+    var parts = String(ymdStr).split("-");
+    if (parts.length !== 3) return null;
+    var y = parseInt(parts[0], 10);
+    var mo = parseInt(parts[1], 10) - 1;
+    var da = parseInt(parts[2], 10);
+    if (isNaN(y) || isNaN(mo) || isNaN(da)) return null;
+    var dt = endOfDay ? new Date(y, mo, da, 23, 59, 59, 999) : new Date(y, mo, da, 0, 0, 0, 0);
+    return Math.floor(dt.getTime() / 1000);
+  }
+
+  function normPlatformSlug(raw) {
+    var s = String(raw || "").trim().toLowerCase();
+    if (!s) return "";
+    return PLATFORM_ALIASES[s] || s;
+  }
+
+  function isSafeHexColor(val) {
+    return typeof val === "string" && /^#[0-9a-fA-F]{3,8}$/.test(val.trim());
+  }
+
+  function getPlatformMeta(rawSlug) {
+    var slug = normPlatformSlug(rawSlug);
+    if (!slug) return { slug: "", label: "", short: "", isBuiltin: false };
+    var fromState = state.platforms[slug];
+    var isBuiltin = !!BUILTIN_PLATFORMS[slug];
+    if (fromState) {
+      return {
+        slug: slug,
+        label: fromState.label || slug,
+        short: fromState.short || fromState.label || slug,
+        color_light: fromState.color_light || "",
+        color_dark: fromState.color_dark || "",
+        isBuiltin: isBuiltin
+      };
+    }
+    var clean = slug.indexOf("custom:") === 0 ? slug.slice(7) : slug;
+    clean = clean.replace(/[_-]+/g, " ").trim() || "Источник";
+    var titled = clean.charAt(0).toUpperCase() + clean.slice(1);
+    return {
+      slug: slug,
+      label: titled,
+      short: titled.slice(0, 4),
+      color_light: "",
+      color_dark: "",
+      isBuiltin: false
+    };
+  }
+
+  function isSelfAuthorName(author) {
+    var low = String(author || "").trim().toLowerCase();
+    return low === "я" || low === "вы" || low === "you" || low === "me";
+  }
+
+  function isMessageMine(m) {
+    var override = state.meAuthorByChat[state.activeChatId];
+    if (override === "__none__") return false;
+    if (override && override !== "__auto__") return String(m.author || "") === override;
+    if (m.mine === true) return true;
+    var extra = m.extra || {};
+    if (extra.is_from_me === true || extra.from_me === true || extra.outgoing === true || extra.is_outgoing === true || extra.out === 1 || extra.out === true) {
+      return true;
+    }
+    if (extra.is_from_me === false || extra.from_me === false || extra.outgoing === false) {
+      return false;
+    }
+    var role = String(extra.sender_role || extra.direction || "").trim().toLowerCase();
+    if (role === "me" || role === "self" || role === "outgoing" || role === "owner") return true;
+    if (role === "other" || role === "incoming" || role === "peer") return false;
+    return isSelfAuthorName(m.author);
   }
 
   function loadScript(src, onErr) {
@@ -1886,14 +2374,43 @@ mark {
     }
   }
 
+  function singleSourceBadgeHtml(rawSource) {
+    var slug = normPlatformSlug(rawSource);
+    if (!slug) return "";
+    var meta = getPlatformMeta(slug);
+    var cls = "source-mark ";
+    var styleAttr = "";
+    if (meta.isBuiltin) {
+      cls += "source-plat-" + slug;
+    } else if (isSafeHexColor(meta.color_light)) {
+      cls += "source-plat-custom-color";
+      var darkHex = isSafeHexColor(meta.color_dark) ? meta.color_dark : meta.color_light;
+      styleAttr = ' style="--plat-light:' + meta.color_light + ";--plat-dark:" + darkHex + '"';
+    } else {
+      cls += "source-plat-custom-" + (hashName(slug) % 6);
+    }
+    return '<span class="' + cls + '" data-source="' + escapeHtml(slug) + '"' + styleAttr + ">" + escapeHtml(meta.label) + "</span>";
+  }
+
   function sourceBadgesHtml(sources) {
     if (!sources || !sources.length) return "";
-    if (sources.length > 1) {
-      return '<span class="source-mark"><span class="source-wa">WhatsApp</span><span class="source-sep">+</span><span class="source-tg">Telegram</span></span>';
+    var unique = [];
+    var seen = {};
+    for (var i = 0; i < sources.length; i++) {
+      var s = normPlatformSlug(sources[i]);
+      if (s && !seen[s]) {
+        seen[s] = true;
+        unique.push(s);
+      }
     }
-    if (sources[0] === "whatsapp") return '<span class="source-mark source-wa">WhatsApp</span>';
-    if (sources[0] === "telegram") return '<span class="source-mark source-tg">Telegram</span>';
-    return '<span class="source-mark">' + escapeHtml(sources[0]) + "</span>";
+    if (!unique.length) return "";
+    if (unique.length === 1) {
+      return singleSourceBadgeHtml(unique[0]);
+    }
+    var allLabels = unique.map(function (s) { return getPlatformMeta(s).label; }).join(" + ");
+    var shown = unique.slice(0, 2).map(singleSourceBadgeHtml).join('<span class="source-sep">+</span>');
+    var extraCount = unique.length > 2 ? '<span class="source-sep">+' + (unique.length - 2) + "</span>" : "";
+    return '<span class="source-mark" data-sources="' + escapeHtml(unique.join(",")) + '" title="' + escapeHtml(allLabels) + '">' + shown + extraCount + "</span>";
   }
 
   function renderRichText(text, entities) {
@@ -2025,9 +2542,53 @@ mark {
     return out;
   }
 
+  function renderPlatformFilter() {
+    var box = document.getElementById("platformFilter");
+    if (!box) return;
+    var chats = (state.manifest && state.manifest.chats) || [];
+    if (chats.length <= 1) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    var seen = {};
+    var order = [];
+    var hasMerged = false;
+    for (var i = 0; i < chats.length; i++) {
+      var srcs = chats[i].sources || [];
+      if (srcs.length > 1) hasMerged = true;
+      for (var j = 0; j < srcs.length; j++) {
+        var slug = normPlatformSlug(srcs[j]);
+        if (slug && !seen[slug]) {
+          seen[slug] = true;
+          order.push(slug);
+        }
+      }
+    }
+    if (order.length <= 1 && !hasMerged) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    var pills = [{ id: "all", label: "Все" }];
+    for (var k = 0; k < order.length; k++) {
+      var meta = getPlatformMeta(order[k]);
+      pills.push({ id: order[k], label: meta.short || meta.label });
+    }
+    if (hasMerged) {
+      pills.push({ id: "merged", label: "Склеенные" });
+    }
+    box.innerHTML = pills.map(function (p) {
+      var active = state.activePlatformFilter === p.id ? " active" : "";
+      return '<button type="button" class="pf-pill' + active + '" data-pf="' + escapeHtml(p.id) + '">' + escapeHtml(p.label) + "</button>";
+    }).join("");
+    box.hidden = false;
+  }
+
   function renderChatList(filterText) {
     var listEl = document.getElementById("chatList");
     var q = normRu(filterText || "").trim();
+    var pf = state.activePlatformFilter || "all";
     var chats = (state.manifest && state.manifest.chats) || [];
     if (!chats.length) {
       listEl.innerHTML = '<div class="empty-state">Архив пуст</div>';
@@ -2037,6 +2598,14 @@ mark {
     for (var i = 0; i < chats.length; i++) {
       var c = chats[i];
       if (q && normRu(c.title).indexOf(q) === -1) continue;
+      if (pf !== "all") {
+        var cSrcs = (c.sources || []).map(normPlatformSlug);
+        if (pf === "merged") {
+          if (cSrcs.length <= 1) continue;
+        } else if (cSrcs.indexOf(pf) === -1) {
+          continue;
+        }
+      }
       var active = c.target_id === state.activeChatId ? " active" : "";
       var tone = i % 4;
       html += '<div class="chat-item' + active + '" data-tid="' + escapeHtml(c.target_id) + '">' +
@@ -2047,6 +2616,25 @@ mark {
         "</div></div>";
     }
     listEl.innerHTML = html || '<div class="empty-state">Ничего не найдено</div>';
+  }
+
+  function populateMeAuthorSelect(chat) {
+    var sel = document.getElementById("meAuthorSelect");
+    if (!sel) return;
+    var authors = (chat && chat.authors) || [];
+    if (authors.length < 2) {
+      sel.hidden = true;
+      sel.innerHTML = "";
+      return;
+    }
+    var curVal = state.meAuthorByChat[chat.target_id] || "__auto__";
+    var opts = '<option value="__auto__">Я: авто</option><option value="__none__">Все слева</option>';
+    for (var i = 0; i < authors.length; i++) {
+      opts += '<option value="' + escapeHtml(authors[i]) + '">Я: ' + escapeHtml(authors[i]) + "</option>";
+    }
+    sel.innerHTML = opts;
+    sel.value = curVal;
+    sel.hidden = false;
   }
 
   function renderTimeline() {
@@ -2083,9 +2671,9 @@ mark {
           continue;
         }
         var hl = state.highlightMsgId === m.id ? " highlight" : "";
-        var srcBadge = multiSrc
-          ? (m.source === "whatsapp" ? '<span class="source-mark source-wa">WhatsApp</span>' : '<span class="source-mark source-tg">Telegram</span>')
-          : "";
+        var mine = isMessageMine(m);
+        var wrapCls = mine ? "msg-wrap mine" : "msg-wrap";
+        var srcBadge = multiSrc ? singleSourceBadgeHtml(m.source) : "";
         var edited = m.edited ? '<span class="edited-tag">изменено</span>' : "";
         var replyHtml = "";
         if (m.reply_preview) {
@@ -2109,12 +2697,13 @@ mark {
             return '<span class="react-chip">' + escapeHtml(r.emoji) + " " + (r.count || 1) + "</span>";
           }).join("") + "</div>";
         }
+        var fullTip = formatFullDateTimeLocal(m.ts);
         parts.push(
-          '<div class="msg-wrap" data-msg-id="' + m.id + '">' +
+          '<div class="' + wrapCls + '" data-msg-id="' + m.id + '">' +
             '<div class="bubble' + hl + '">' +
               '<div class="bubble-head">' +
                 '<span class="author-name ' + authorToneClass(m.author) + '">' + escapeHtml(m.author || "Участник") + "</span>" +
-                '<span class="msg-time">' + escapeHtml(formatTimeUtc(m.ts)) + "</span>" +
+                '<span class="msg-time" title="' + escapeHtml(fullTip) + '">' + escapeHtml(formatTimeLocal(m.ts)) + "</span>" +
                 edited +
                 srcBadge +
               "</div>" +
@@ -2167,6 +2756,7 @@ mark {
     state.activeChatId = targetId;
     state.highlightMsgId = focusMsgId || null;
     renderChatList(document.getElementById("chatFilter").value);
+    populateMeAuthorSelect(chat);
     populateSearchAuthors();
 
     document.getElementById("chatTitle").innerHTML = escapeHtml(chat.title);
@@ -2272,8 +2862,8 @@ mark {
       var authorVal = normRu(document.getElementById("searchAuthor").value.trim());
       var dfStr = document.getElementById("searchDateFrom").value;
       var dtStr = document.getElementById("searchDateTo").value;
-      var tsFrom = dfStr ? Math.floor(Date.parse(dfStr + "T00:00:00Z") / 1000) : null;
-      var tsTo = dtStr ? Math.floor(Date.parse(dtStr + "T23:59:59Z") / 1000) : null;
+      var tsFrom = parseLocalDateBoundary(dfStr, false);
+      var tsTo = parseLocalDateBoundary(dtStr, true);
       var ft = state.searchType;
 
       var matches = [];
@@ -2368,6 +2958,27 @@ mark {
     document.getElementById("chatFilter").oninput = function (e) {
       renderChatList(e.target.value);
     };
+
+    var pfEl = document.getElementById("platformFilter");
+    if (pfEl) {
+      pfEl.onclick = function (e) {
+        var btn = e.target.closest(".pf-pill");
+        if (!btn) return;
+        state.activePlatformFilter = btn.getAttribute("data-pf") || "all";
+        renderPlatformFilter();
+        renderChatList(document.getElementById("chatFilter").value);
+      };
+    }
+
+    var meSel = document.getElementById("meAuthorSelect");
+    if (meSel) {
+      meSel.onchange = function (e) {
+        if (state.activeChatId) {
+          state.meAuthorByChat[state.activeChatId] = e.target.value;
+          renderTimeline();
+        }
+      };
+    }
 
     document.getElementById("chatList").onclick = function (e) {
       var item = e.target.closest(".chat-item");
@@ -2481,10 +3092,23 @@ mark {
         ? ("Сохранено в Чат БК " + genDate + " · только для чтения")
         : "Сохранено в Чат БК · только для чтения";
     }
+    var chatsList = (state.manifest && state.manifest.chats) || [];
+    var wsEl = document.getElementById("workspace");
+    var sbEl = document.getElementById("sidebar");
+    if (chatsList.length <= 1) {
+      if (wsEl) wsEl.classList.add("single-chat");
+      if (sbEl) sbEl.hidden = true;
+      var scopeEl = document.getElementById("searchScope");
+      if (scopeEl) scopeEl.value = "current";
+    } else {
+      if (wsEl) wsEl.classList.remove("single-chat");
+      if (sbEl) sbEl.hidden = false;
+    }
+    renderPlatformFilter();
     renderChatList("");
     populateSearchAuthors();
-    if (state.manifest.chats && state.manifest.chats.length > 0) {
-      openChat(state.manifest.chats[0].target_id, null, null);
+    if (chatsList.length > 0) {
+      openChat(chatsList[0].target_id, null, null);
     } else {
       document.getElementById("chatSub").textContent = "Чатов в архиве нет";
     }

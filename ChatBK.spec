@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 
-from PyInstaller.utils.hooks import collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_dynamic_libs, collect_submodules
 
 ROOT = Path(SPECPATH).resolve()
 
@@ -16,28 +16,15 @@ datas = [
 ]
 
 binaries = []
-hiddenimports = [
-    "chatbk",
-    "chatbk.__main__",
-    "chatbk.parsers.base",
-    "chatbk.parsers.whatsapp",
-    "chatbk.parsers.telegram",
-    "chatbk.core.models",
-    "chatbk.core.db",
-    "chatbk.core.dedup",
-    "chatbk.core.media",
-    "chatbk.core.merge",
-    "chatbk.core.importer",
-    "chatbk.core.stats",
-    "chatbk.export",
-    "chatbk.export.portable",
-    "chatbk.export.pdf",
-    "chatbk.export.txt",
-    "chatbk.web",
-    "chatbk.web.server",
-    "chatbk.web.qrcode_svg",
-    "chatbk.web.phone_transfer",
-]
+hiddenimports = sorted(
+    set(
+        collect_submodules("chatbk")
+        + [
+            "chatbk",
+            "chatbk.__main__",
+        ]
+    )
+)
 
 try:
     import ijson  # noqa: F401

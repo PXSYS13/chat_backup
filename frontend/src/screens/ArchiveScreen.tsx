@@ -10,26 +10,27 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../api'
-import type { ChatSummary, SearchHit, Section } from '../types'
+import type { ChatSummary, PlatformMeta, SearchHit, Section } from '../types'
 import {
   formatMessagesCount,
   formatShortDate,
+  formatSpanYears,
   initialsForTitle,
   normalizeRu,
-  sourceKindFromChat,
 } from '../utils'
+import { getPlatformInfo, getPlatformSourcesFromChat, platformStyleVars } from '../platforms'
 import { Avatar, EmptyArchive, SourceMark } from '../components/Parts'
 import { DateJump } from '../components/DateJump'
 import { VirtualTimeline, type VirtualTimelineHandle } from '../components/VirtualTimeline'
 import type { LightboxEntry } from '../components/Lightbox'
 
 type OpenPanel = 'none' | 'find' | 'date'
-type SourceFilter = 'all' | 'whatsapp' | 'telegram' | 'merged'
 
 export function ArchiveScreen({
   chats,
   activeTargetId,
   jumpRequest,
+  customPlatforms,
   onSelectChat,
   onNavigate,
   onOpenStats,
@@ -41,6 +42,7 @@ export function ArchiveScreen({
   chats: ChatSummary[]
   activeTargetId: string | null
   jumpRequest: { targetId: string; msgId: number; seq: number } | null
+  customPlatforms?: PlatformMeta[]
   onSelectChat: (targetId: string) => void
   onNavigate: (s: Section) => void
   onOpenStats: (targetId: string) => void
@@ -50,7 +52,7 @@ export function ArchiveScreen({
   onOpenLightbox: (entry: LightboxEntry) => void
 }) {
   const [filterQuery, setFilterQuery] = useState('')
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all')
+  const [sourceFilter, setSourceFilter] = useState<string>('all')
   const [showListMobile, setShowListMobile] = useState(false)
   const [openPanel, setOpenPanel] = useState<OpenPanel>('none')
 
@@ -64,12 +66,45 @@ export function ArchiveScreen({
   const timelineRef = useRef<VirtualTimelineHandle | null>(null)
   const dateBtnWrapRef = useRef<HTMLDivElement | null>(null)
 
+  // Динамические платформы, реально присутствующие в архиве
+  const { presentPlatforms, mergedCount } = useMemo(() => {
+    const counts = new Map<string, number>()
+    let merged = 0
+    for (const c of chats) {
+      const srcs = getPlatformSourcesFromChat(c)
+      if (c.kind === 'group' || srcs.length > 1) merged += 1
+      for (const s of srcs) {
+        counts.set(s, (counts.get(s) || 0) + 1)
+      }
+    }
+    const list = Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([slug, count]) => ({ slug, count }))
+    return { presentPlatforms: list, mergedCount: merged }
+  }, [chats])
+
+  // Сбрасываем выбранный фильтр, если такой платформы больше нет в архиве
+  useEffect(() => {
+    if (sourceFilter === 'all') return
+    if (sourceFilter === 'merged') {
+      if (mergedCount === 0) setSourceFilter('all')
+      return
+    }
+    if (!presentPlatforms.some((p) => p.slug === sourceFilter)) {
+      setSourceFilter('all')
+    }
+  }, [sourceFilter, presentPlatforms, mergedCount])
+
   const filteredChats = useMemo(() => {
     const q = normalizeRu(filterQuery)
     return chats.filter((c) => {
       if (sourceFilter !== 'all') {
-        const sk = sourceKindFromChat(c)
-        if (sk !== sourceFilter) return false
+        const srcs = getPlatformSourcesFromChat(c)
+        if (sourceFilter === 'merged') {
+          if (c.kind !== 'group' && srcs.length <= 1) return false
+        } else if (!srcs.includes(sourceFilter)) {
+          return false
+        }
       }
       if (!q) return true
       return normalizeRu(c.title).includes(q)
@@ -167,7 +202,8 @@ export function ArchiveScreen({
     return <EmptyArchive onNavigate={onNavigate} onOpenGuide={onOpenGuide} />
   }
 
-  const activeSourceKind = sourceKindFromChat(activeChat)
+  const activeSources = getPlatformSourcesFromChat(activeChat)
+  const activeSpan = formatSpanYears(activeChat.first_timestamp_utc, activeChat.last_timestamp_utc)
   const activeJump =
     jumpRequest && jumpRequest.targetId === activeChat.target_id ? jumpRequest : null
 
@@ -193,6 +229,8 @@ export function ArchiveScreen({
       timelineRef.current?.setMessageFavorite(msgId, currentFav)
     }
   }
+
+  const showFilterStrip = presentPlatforms.length > 1 || mergedCount > 0
 
   return (
     <div className="relative flex min-h-0 flex-1">
@@ -230,30 +268,78 @@ export function ArchiveScreen({
             )}
           </label>
 
-          {/* Фильтр по источнику */}
-          <div className="mt-2.5 flex gap-1 text-[11.5px]">
-            {(
-              [
-                { id: 'all', label: 'Все' },
-                { id: 'whatsapp', label: 'WA' },
-                { id: 'telegram', label: 'TG' },
-                { id: 'merged', label: 'Склеенные' },
-              ] as const
-            ).map((f) => (
+          {/* Динамический фильтр по платформам в архиве */}
+          {showFilterStrip && (
+            <div
+              role="tablist"
+              aria-label="Фильтр по платформам"
+              className="scroll-thin mt-2.5 flex gap-1 overflow-x-auto pb-0.5 text-[11.5px]"
+            >
               <button
-                key={f.id}
                 type="button"
-                onClick={() => setSourceFilter(f.id)}
-                className={`cursor-pointer rounded-md px-2 py-1 transition-colors ${
-                  sourceFilter === f.id
+                role="tab"
+                aria-selected={sourceFilter === 'all'}
+                onClick={() => setSourceFilter('all')}
+                className={`shrink-0 cursor-pointer rounded-md px-2 py-1 whitespace-nowrap transition-colors ${
+                  sourceFilter === 'all'
                     ? 'bg-sheet font-medium text-ink shadow-[0_0_0_1px_var(--rule)]'
                     : 'text-ink-3 hover:text-ink'
                 }`}
               >
-                {f.label}
+                Все
               </button>
-            ))}
-          </div>
+              {presentPlatforms.map(({ slug, count }) => {
+                const info = getPlatformInfo(slug, customPlatforms)
+                const active = sourceFilter === slug
+                return (
+                  <button
+                    key={slug}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    title={`${info.label} (${count})`}
+                    onClick={() => setSourceFilter(active ? 'all' : slug)}
+                    className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 whitespace-nowrap transition-colors ${
+                      active
+                        ? 'bg-sheet font-medium text-ink shadow-[0_0_0_1px_var(--rule)]'
+                        : 'text-ink-3 hover:text-ink'
+                    }`}
+                  >
+                    {info.isCustom ? (
+                      <span
+                        style={platformStyleVars(info) as React.CSSProperties}
+                        className="cbk-src-dot size-1.5 shrink-0 rounded-full"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <span
+                        style={{ backgroundColor: info.colorCss }}
+                        className="size-1.5 shrink-0 rounded-full"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{info.shortLabel}</span>
+                    <span className="text-[10.5px] opacity-70">{count}</span>
+                  </button>
+                )
+              })}
+              {mergedCount > 0 && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceFilter === 'merged'}
+                  onClick={() => setSourceFilter(sourceFilter === 'merged' ? 'all' : 'merged')}
+                  className={`shrink-0 cursor-pointer rounded-md px-2 py-1 whitespace-nowrap transition-colors ${
+                    sourceFilter === 'merged'
+                      ? 'bg-sheet font-medium text-ink shadow-[0_0_0_1px_var(--rule)]'
+                      : 'text-ink-3 hover:text-ink'
+                  }`}
+                >
+                  Склеенные
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <ul className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-4">
@@ -264,7 +350,7 @@ export function ArchiveScreen({
           ) : (
             filteredChats.map((c, i) => {
               const isActive = c.target_id === activeChat.target_id
-              const sk = sourceKindFromChat(c)
+              const cSources = getPlatformSourcesFromChat(c)
               return (
                 <li key={c.target_id}>
                   <button
@@ -289,7 +375,11 @@ export function ArchiveScreen({
                       <div className="mt-0.5 truncate text-[12.5px] text-ink-2">
                         {c.last_preview || formatMessagesCount(c.message_count)}
                       </div>
-                      <SourceMark source={sk} className="mt-1 block" />
+                      <SourceMark
+                        sources={cSources}
+                        customPlatforms={customPlatforms}
+                        className="mt-1 block"
+                      />
                     </div>
                   </button>
                 </li>
@@ -317,14 +407,14 @@ export function ArchiveScreen({
             </h1>
             <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[12.5px] text-ink-3">
               <span>{formatMessagesCount(activeChat.message_count)}</span>
-              {activeChat.last_timestamp_utc && (
+              {activeSpan && (
                 <>
                   <span>·</span>
-                  <span>до {formatShortDate(activeChat.last_timestamp_utc)}</span>
+                  <span>{activeSpan}</span>
                 </>
               )}
               <span>·</span>
-              <SourceMark source={activeSourceKind} />
+              <SourceMark sources={activeSources} customPlatforms={customPlatforms} />
             </div>
           </div>
 
@@ -407,7 +497,7 @@ export function ArchiveScreen({
           ref={timelineRef}
           targetId={activeChat.target_id}
           expectedCount={activeChat.message_count}
-          isMerged={activeChat.kind === 'group'}
+          isMerged={activeChat.kind === 'group' || activeSources.length > 1}
           chatTitle={activeChat.title}
           initialJumpMsgId={activeJump?.msgId ?? null}
           initialJumpSeq={activeJump?.seq}

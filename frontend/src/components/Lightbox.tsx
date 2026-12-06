@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Bookmark, ChevronLeft, ChevronRight, Download, MessageSquare, X } from 'lucide-react'
 
 export interface LightboxEntry {
@@ -12,6 +12,14 @@ export interface LightboxEntry {
   msgId?: number
   targetId?: string
   isFavorite?: boolean
+}
+
+function prefersReducedMotion(): boolean {
+  try {
+    return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+  } catch {
+    return false
+  }
 }
 
 export function Lightbox({
@@ -32,12 +40,39 @@ export function Lightbox({
   const safeIndex = index !== null && items.length > 0 ? Math.max(0, Math.min(index, items.length - 1)) : null
   const current = safeIndex !== null ? items[safeIndex] : null
 
+  const [closing, setClosing] = useState(false)
+  const closeTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    setClosing(false)
+    return () => {
+      if (closeTimerRef.current != null) {
+        window.clearTimeout(closeTimerRef.current)
+        closeTimerRef.current = null
+      }
+    }
+  }, [safeIndex])
+
+  const requestClose = useCallback(() => {
+    if (closing) return
+    if (prefersReducedMotion()) {
+      onClose()
+      return
+    }
+    setClosing(true)
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null
+      setClosing(false)
+      onClose()
+    }, 140)
+  }, [closing, onClose])
+
   useEffect(() => {
     if (safeIndex === null) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        onClose()
+        requestClose()
       } else if (e.key === 'ArrowLeft' && onIndex && safeIndex > 0) {
         e.preventDefault()
         onIndex(safeIndex - 1)
@@ -48,7 +83,7 @@ export function Lightbox({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [safeIndex, items.length, onClose, onIndex])
+  }, [safeIndex, items.length, requestClose, onIndex])
 
   if (!current || safeIndex === null) return null
 
@@ -61,9 +96,11 @@ export function Lightbox({
       aria-modal="true"
       aria-label="Просмотр медиа"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
+        if (e.target === e.currentTarget) requestClose()
       }}
-      className="fixed inset-0 z-50 flex flex-col bg-[#0e0e10]/96 text-[#ece9e4]"
+      className={`cbk-fade-in fixed inset-0 z-50 flex flex-col bg-[#0e0e10]/96 text-[#ece9e4] transition-opacity duration-150 ${
+        closing ? 'opacity-0' : 'opacity-100'
+      }`}
     >
       <div className="flex items-center gap-3 px-4 py-3 sm:px-6">
         <div className="min-w-0 flex-1">
@@ -104,7 +141,7 @@ export function Lightbox({
           <Download size={17} />
         </a>
 
-        <ViewerBtn label="Закрыть" onClick={onClose}>
+        <ViewerBtn label="Закрыть" onClick={requestClose}>
           <X size={19} />
         </ViewerBtn>
       </div>
@@ -112,7 +149,7 @@ export function Lightbox({
       <div
         className="relative flex min-h-0 flex-1 items-center justify-center px-4 pb-4 sm:px-16"
         onClick={(e) => {
-          if (e.target === e.currentTarget) onClose()
+          if (e.target === e.currentTarget) requestClose()
         }}
       >
         {isVideo ? (
@@ -122,18 +159,20 @@ export function Lightbox({
             controls
             autoPlay
             playsInline
-            className={
+            className={`cbk-zoom-in transition-transform duration-150 ${closing ? 'scale-95' : 'scale-100'} ${
               isRound
                 ? 'aspect-square max-h-[70vh] max-w-[70vw] rounded-full bg-black object-cover shadow-2xl'
                 : 'max-h-[82vh] max-w-full rounded-md bg-black'
-            }
+            }`}
           />
         ) : (
           <img
             key={current.url}
             src={current.url}
             alt={current.caption || current.filename || ''}
-            className="max-h-[82vh] max-w-full object-contain"
+            className={`cbk-zoom-in max-h-[82vh] max-w-full object-contain transition-transform duration-150 ${
+              closing ? 'scale-95' : 'scale-100'
+            }`}
           />
         )}
 

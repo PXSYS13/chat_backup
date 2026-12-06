@@ -1,25 +1,165 @@
 import React from 'react'
 import { FolderDown, Smartphone } from 'lucide-react'
-import type { Section, SourceKind } from '../types'
-import { normalizeSource } from '../utils'
+import type { PlatformMeta, Section, SourceKind } from '../types'
+import { getPlatformInfo, normalizePlatformSlug, platformStyleVars } from '../platforms'
 
-/** Метка мессенджера: короткое слово, а не логотип — архив нейтрален к источнику. */
-export function SourceMark({ source, className = '' }: { source: SourceKind | string; className?: string }) {
-  const s = normalizeSource(source)
-  if (s === 'merged') {
+function SingleSourceBadge({
+  slug,
+  customPlatforms,
+  variant,
+  showDot,
+  compact,
+  className = '',
+}: {
+  slug: string
+  customPlatforms?: PlatformMeta[] | Record<string, PlatformMeta> | null
+  variant: 'inline' | 'pill'
+  showDot: boolean
+  compact: boolean
+  className?: string
+}) {
+  const info = getPlatformInfo(slug, customPlatforms)
+  const text = compact ? info.shortLabel : info.label
+
+  if (variant === 'pill') {
+    if (!info.isCustom) {
+      return (
+        <span
+          style={{ color: info.colorCss, backgroundColor: info.softCss }}
+          className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${className}`}
+        >
+          {showDot && (
+            <span
+              className="size-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: info.colorCss }}
+              aria-hidden="true"
+            />
+          )}
+          <span>{text}</span>
+        </span>
+      )
+    }
     return (
-      <span className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${className}`}>
-        <span className="text-wa">WhatsApp</span>
-        <span className="text-ink-3">+</span>
-        <span className="text-tg">Telegram</span>
+      <span
+        style={platformStyleVars(info) as React.CSSProperties}
+        className={`cbk-src-pill inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${className}`}
+      >
+        {showDot && <span className="cbk-src-dot size-1.5 shrink-0 rounded-full" aria-hidden="true" />}
+        <span>{text}</span>
       </span>
     )
   }
+
+  if (!info.isCustom) {
+    return (
+      <span
+        style={{ color: info.colorCss }}
+        className={`inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap ${className}`}
+      >
+        {showDot && (
+          <span
+            className="size-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: info.colorCss }}
+            aria-hidden="true"
+          />
+        )}
+        <span>{text}</span>
+      </span>
+    )
+  }
+
   return (
     <span
-      className={`text-[11px] font-medium whitespace-nowrap ${s === 'whatsapp' ? 'text-wa' : 'text-tg'} ${className}`}
+      style={platformStyleVars(info) as React.CSSProperties}
+      className={`cbk-src-text inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap ${className}`}
     >
-      {s === 'whatsapp' ? 'WhatsApp' : 'Telegram'}
+      {showDot && <span className="cbk-src-dot size-1.5 shrink-0 rounded-full" aria-hidden="true" />}
+      <span>{text}</span>
+    </span>
+  )
+}
+
+/** Метка источника: поддерживает любые из 12 платформ, пользовательские источники и склеенные чаты. */
+export function SourceMark({
+  source,
+  sources,
+  kind,
+  customPlatforms,
+  variant = 'inline',
+  showDot = false,
+  compact = false,
+  className = '',
+}: {
+  source?: SourceKind | string | null
+  sources?: string[] | null
+  kind?: SourceKind | string | null
+  customPlatforms?: PlatformMeta[] | Record<string, PlatformMeta> | null
+  variant?: 'inline' | 'pill'
+  showDot?: boolean
+  compact?: boolean
+  className?: string
+}) {
+  const resolvedList: string[] = []
+  const seen = new Set<string>()
+
+  if (Array.isArray(sources) && sources.length > 0) {
+    for (const s of sources) {
+      const norm = normalizePlatformSlug(s)
+      if (!norm || norm === 'merged' || seen.has(norm)) continue
+      seen.add(norm)
+      resolvedList.push(norm)
+    }
+  }
+
+  if (resolvedList.length === 0) {
+    const raw = source ?? kind
+    const norm = normalizePlatformSlug(raw)
+    if (norm === 'merged') {
+      return (
+        <span
+          className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
+            variant === 'pill' ? 'rounded-full bg-accent-soft px-2 py-0.5 text-accent' : 'text-accent'
+          } ${className}`}
+        >
+          {showDot && <span className="size-1.5 shrink-0 rounded-full bg-current" aria-hidden="true" />}
+          <span>Объединённый</span>
+        </span>
+      )
+    }
+    resolvedList.push(norm)
+  }
+
+  if (resolvedList.length === 1) {
+    return (
+      <SingleSourceBadge
+        slug={resolvedList[0]}
+        customPlatforms={customPlatforms}
+        variant={variant}
+        showDot={showDot}
+        compact={compact}
+        className={className}
+      />
+    )
+  }
+
+  const shown = resolvedList.slice(0, 2)
+  const extraCount = resolvedList.length - shown.length
+
+  return (
+    <span className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${className}`}>
+      {shown.map((slug, idx) => (
+        <React.Fragment key={slug}>
+          {idx > 0 && <span className="text-ink-3">+</span>}
+          <SingleSourceBadge
+            slug={slug}
+            customPlatforms={customPlatforms}
+            variant={variant}
+            showDot={showDot}
+            compact={compact}
+          />
+        </React.Fragment>
+      ))}
+      {extraCount > 0 && <span className="text-ink-3">+{extraCount}</span>}
     </span>
   )
 }
@@ -99,8 +239,8 @@ export function EmptyArchive({
           Здесь будут храниться ваши переписки
         </h1>
         <p className="mt-4 text-[15.5px] leading-relaxed text-ink-2">
-          Загрузите экспорт из WhatsApp или Telegram — сообщения, фото и голосовые останутся на этом компьютере. Ничего не
-          уходит в интернет.
+          Загрузите экспорт из WhatsApp, Telegram, ВКонтакте, Discord, Instagram или других сервисов — сообщения, фото
+          и голосовые останутся на этом компьютере. Ничего не уходит в облако.
         </p>
         <div className="mt-8 flex flex-wrap gap-3">
           <Button onClick={() => onNavigate('import')}>
@@ -119,7 +259,7 @@ export function EmptyArchive({
             onClick={() => (onOpenGuide ? onOpenGuide() : onNavigate('import'))}
             className="cursor-pointer text-accent underline-offset-4 hover:underline"
           >
-            Пошаговая инструкция для Android, iPhone и Telegram Desktop
+            Пошаговые инструкции для всех мессенджеров и соцсетей
           </button>
         </p>
       </div>

@@ -11,8 +11,8 @@ const STEPS = [
     text: 'Наведите её на QR-код и откройте ссылку в браузере. Приложение ставить не нужно.',
   },
   {
-    title: 'Выберите экспорт',
-    text: 'Архив .zip из «Файлов» или «Загрузок». Можно сразу несколько.',
+    title: 'Выберите экспорт любого мессенджера',
+    text: 'Архив .zip, .txt, .json, .html или .csv из «Файлов» или «Загрузок» (WhatsApp, Telegram, ВКонтакте, Discord, Instagram, Viber и др.). Можно сразу несколько.',
   },
   {
     title: 'Дождитесь отметки',
@@ -95,7 +95,7 @@ export function PhoneScreen({
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
       <PageHead
         title="Передать с телефона"
-        lead="Экспорт WhatsApp уходит с iPhone или Android прямо на этот компьютер по домашнему Wi-Fi. С телефона можно только отправить файлы — открыть архив с него нельзя."
+        lead="Экспорты WhatsApp, Telegram, ВКонтакте, Discord, Instagram, Viber и других сервисов уходят с iPhone или Android прямо на этот компьютер по домашнему Wi-Fi. С телефона можно только отправить файлы — открыть архив с него нельзя."
         aside={
           <div className="flex flex-wrap items-center gap-3">
             {on && (

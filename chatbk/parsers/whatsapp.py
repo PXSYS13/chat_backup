@@ -11,9 +11,9 @@ import unicodedata
 import zipfile
 from contextlib import ExitStack
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import BinaryIO, Callable, Iterator, TextIO
+from typing import Any, BinaryIO, Callable, Iterator, TextIO
 
 from chatbk.core.models import (
     ChatInfo,
@@ -25,41 +25,90 @@ from chatbk.core.models import (
     Source,
     TextEntity,
 )
-from chatbk.parsers.base import BaseParser, ExportFormatError, ParseSession
+from chatbk.parsers.base import (
+    BaseParser,
+    ExportFormatError,
+    ParseSession,
+    decode_zip_name_variants,
+    format_utc_offset,
+    parse_tz_offset_minutes,
+)
 
 # Invisible formatting/bidi characters & BOM that WhatsApp injects around timestamps/attachments.
 # Note: U+200D (ZWJ) is deliberately preserved so compound emojis remain intact.
-_INVISIBLE_RE = re.compile(r"[\ufeff\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-_NBSP_RE = re.compile(r"[\u00a0\u202f]")
+_INVISIBLE_RE = re.compile(r"[\ufeff\u061c\u200b\u200c\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069]")
+_NBSP_RE = re.compile(r"[\u00a0\u202f\u2007]")
+
+# Map Arabic-Indic, Extended Arabic-Indic (Persian), Devanagari, and Fullwidth digits to ASCII 0-9.
+_UNICODE_DIGITS_TRANS = str.maketrans(
+    "٠١٢٣٤٥٦٧٨٩"
+    "۰۱۲۳۴۵۶۷۸۹"
+    "०१२३४५६७८९"
+    "０１２３４５６７８９",
+    "0123456789" * 4,
+)
+
+_PREFIX_AMPM = r"(?:(오전|오후|上午|下午|午前|午後)\s*)?"
+_SUFFIX_AMPM = r"(?:\s*([AaPp]\.?\s*[Mm]\.?|д\.?\s*п\.?|п\.?\s*п\.?|[صم]))?"
 
 _IOS_HEADER_RE = re.compile(
-    r"^\[(\d{1,4})([./-])(\d{1,2})\2(\d{2,4})\.?(?:,\s*|\s+)"
-    r"(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp]\.?[Mm]\.?|д\.?п\.?|п\.?п\.?))?\]\s*(.*)$"
+    r"^\[(\d{1,4})([./-])\s*(\d{1,2})\2\s*(\d{1,4})\.?(?:[,،]\s*|\s+)"
+    + _PREFIX_AMPM
+    + r"(\d{1,2})([:.])(\d{2})(?:\7(\d{2}))?"
+    + _SUFFIX_AMPM
+    + r"\]\s*(.*)$"
 )
 _ANDROID_HEADER_RE = re.compile(
-    r"^(\d{1,4})([./-])(\d{1,2})\2(\d{2,4})\.?(?:,\s*|\s+)"
-    r"(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp]\.?[Mm]\.?|д\.?п\.?|п\.?п\.?))?\s+[-–]\s+(.*)$"
+    r"^(\d{1,4})([./-])\s*(\d{1,2})\2\s*(\d{1,4})\.?(?:[,،]\s*|\s+)"
+    + _PREFIX_AMPM
+    + r"(\d{1,2})([:.])(\d{2})(?:\7(\d{2}))?"
+    + _SUFFIX_AMPM
+    + r"\s+[-–]\s+(.*)$"
 )
 
 _AUTHOR_SPLIT_RE = re.compile(r"^([^:\n]{1,120}):(?: (.*)|$)$")
 
-# Attachments
+# Attachments (RU, EN, UK, DE, ES, FR, TR)
 _IOS_ATTACH_RE = re.compile(
-    r"<\s*(?:прикреплено|attached)\s*:\s*([^<>\r\n]+?)\s*>",
+    r"<\s*(?:прикреплено|attached|додано|angehängt|adjunto|pièce\s+jointe|eklendi)\s*:\s*([^<>\r\n]+?)\s*>",
     re.IGNORECASE,
 )
 _ANDROID_ATTACH_RE = re.compile(
-    r"^\s*(.+?)\s*\((?:файл приложен|file attached)\)\s*$",
+    r"^\s*(.+?)\s*\((?:файл приложен|файл добавлен|файл прикрепл[её]н|file attached|файл додано|datei angehängt|archivo adjunto|fichier joint|dosya eklendi)\)\s*$",
     re.IGNORECASE,
 )
 
-# Edited marker (WhatsApp appends this marker without an edit timestamp)
+# Edited marker (WhatsApp appends this marker without an edit timestamp; RU, EN, UK, KK, DE, ES, FR, TR)
 _EDITED_MARKER_RE = re.compile(
-    r"(?:\s*<(?:Сообщение изменено|This message was edited)>\s*)$",
+    r"(?:\s*<(?:"
+    r"Сообщение изменено|This message was edited|Це повідомлення змінено|"
+    r"Бұл хабарлама өңделді|Diese Nachricht wurde bearbeitet|"
+    r"Se editó este mensaje|Ce message a été modifié|Bu mesaj düzenlendi"
+    r")>\s*)$",
     re.IGNORECASE,
 )
 
-# Omitted media exact line markers -> MediaItem.kind
+# View Once photo/video markers
+_VIEW_ONCE_MAP: dict[str, str] = {
+    "посмотреть один раз": "other",
+    "<посмотреть один раз>": "other",
+    "одноразовое фото": "photo",
+    "одноразовое видео": "video",
+    "вы получили одноразовое фото": "photo",
+    "вы получили одноразовое видео": "video",
+    "view once": "other",
+    "<view once>": "other",
+    "view once photo": "photo",
+    "view once video": "video",
+    "you received a view once photo": "photo",
+    "you received a view once video": "video",
+    "einmalansicht": "other",
+    "ver una vez": "other",
+    "vue unique": "other",
+    "bir kez görüntüle": "other",
+}
+
+# Omitted media exact line markers -> MediaItem.kind (RU, EN, UK, KK, DE, ES, FR, TR)
 _OMITTED_MEDIA_MAP: dict[str, str] = {
     "<медиа отсутствуют>": "other",
     "<медиафайл отсутствует>": "other",
@@ -67,33 +116,62 @@ _OMITTED_MEDIA_MAP: dict[str, str] = {
     "медиа отсутствуют": "other",
     "<media omitted>": "other",
     "media omitted": "other",
+    "<медіафайли відсутні>": "other",
+    "медіафайли відсутні": "other",
+    "<медиафайл жоқ>": "other",
+    "<medien ausgeschlossen>": "other",
+    "medien ausgeschlossen": "other",
+    "<multimedia omitido>": "other",
+    "multimedia omitido": "other",
+    "<médias omis>": "other",
+    "médias omis": "other",
+    "<medya dahil edilmedi>": "other",
+    "medya dahil edilmedi": "other",
     "изображение отсутствует": "photo",
     "<изображение отсутствует>": "photo",
     "фото отсутствует": "photo",
     "<фото отсутствует>": "photo",
+    "зображення відсутнє": "photo",
     "image omitted": "photo",
     "<image omitted>": "photo",
+    "bild weggelassen": "photo",
+    "imagen omitida": "photo",
+    "image omise": "photo",
     "видео отсутствует": "video",
     "<видео отсутствует>": "video",
+    "відео відсутнє": "video",
     "video omitted": "video",
     "<video omitted>": "video",
+    "video weggelassen": "video",
+    "video omitido": "video",
+    "vidéo omise": "video",
     "аудио отсутствует": "voice",
     "<аудио отсутствует>": "voice",
     "голосовое сообщение отсутствует": "voice",
+    "аудіо відсутнє": "voice",
     "audio omitted": "voice",
     "<audio omitted>": "voice",
+    "audio weggelassen": "voice",
+    "audio omitido": "voice",
+    "audio omis": "voice",
     "стикер отсутствует": "sticker",
     "<стикер отсутствует>": "sticker",
+    "стікер відсутній": "sticker",
     "sticker omitted": "sticker",
     "<sticker omitted>": "sticker",
+    "sticker weggelassen": "sticker",
     "gif отсутствует": "video",
     "<gif отсутствует>": "video",
     "gif omitted": "video",
     "<gif omitted>": "video",
     "документ отсутствует": "document",
     "<документ отсутствует>": "document",
+    "документ відсутній": "document",
     "document omitted": "document",
     "<document omitted>": "document",
+    "dokument weggelassen": "document",
+    "documento omitido": "document",
+    "document omis": "document",
     "карточка контакта отсутствует": "contact",
     "контакт отсутствует": "contact",
     "contact card omitted": "contact",
@@ -114,42 +192,87 @@ _DELETED_MARKERS: set[str] = {
     "this message was deleted.",
     "you deleted this message",
     "you deleted this message.",
-    "null",  # rare Android deleted-message artifact when body is literal "null" is NOT included below
+    # Ukrainian
+    "це повідомлення видалено",
+    "це повідомлення видалено.",
+    "це повідомлення було видалено",
+    "це повідомлення було видалено.",
+    "ви видалили це повідомлення",
+    "ви видалили це повідомлення.",
+    # Kazakh
+    "бұл хабарлама жойылды",
+    "бұл хабарлама жойылды.",
+    "сіз бұл хабарламаны жойдыңыз",
+    "сіз бұл хабарламаны жойдыңыз.",
+    # German
+    "diese nachricht wurde gelöscht",
+    "diese nachricht wurde gelöscht.",
+    "du hast diese nachricht gelöscht",
+    "du hast diese nachricht gelöscht.",
+    # Spanish
+    "se eliminó este mensaje",
+    "se eliminó este mensaje.",
+    "eliminaste este mensaje",
+    "eliminaste este mensaje.",
+    "este mensaje fue eliminado",
+    "este mensaje fue eliminado.",
+    # French
+    "ce message a été supprimé",
+    "ce message a été supprimé.",
+    "vous avez supprimé ce message",
+    "vous avez supprimé ce message.",
+    # Turkish
+    "bu mesaj silindi",
+    "bu mesaj silindi.",
+    "bu mesajı sildiniz",
+    "bu mesajı sildiniz.",
 }
-_DELETED_MARKERS.discard("null")
 
-# System messages (banners, group actions, missed calls)
+# System messages (banners, group/community actions, missed calls; RU, EN, UK, KK, DE, ES, FR, TR)
 _ENCRYPTION_PATTERNS = (
     re.compile(r"сообщения и звонки защищены сквозным шифрованием", re.IGNORECASE),
     re.compile(r"сообщения в этом чате защищены сквозным шифрованием", re.IGNORECASE),
     re.compile(r"messages and calls are end-to-end encrypted", re.IGNORECASE),
-    re.compile(r"messages to this (?:chat|group) (?:and calls )?are now secured with end-to-end encryption", re.IGNORECASE),
+    re.compile(r"messages to this (?:chat|group|community) (?:and calls )?are now secured with end-to-end encryption", re.IGNORECASE),
     re.compile(r"этот чат вед[её]тся с бизнес-аккаунтом", re.IGNORECASE),
     re.compile(r"this chat is with a business account", re.IGNORECASE),
     re.compile(r"ваш код безопасности с .+ изменился", re.IGNORECASE),
     re.compile(r"your security code with .+ changed", re.IGNORECASE),
+    re.compile(r"повідомлення та дзвінки захищено наскрізним шифруванням", re.IGNORECASE),
+    re.compile(r"хабарламалар мен қоңыраулар өтпелі шифрлаумен қорғалған", re.IGNORECASE),
+    re.compile(r"nachrichten und anrufe sind ende-zu-ende-verschlüsselt", re.IGNORECASE),
+    re.compile(r"los mensajes y las llamadas están cifrados de extremo a extremo", re.IGNORECASE),
+    re.compile(r"les messages et les appels sont chiffrés de bout en bout", re.IGNORECASE),
+    re.compile(r"mesajlar ve aramalar uçtan uca şifrelidir", re.IGNORECASE),
 )
 
 _GROUP_SYSTEM_PATTERNS = (
-    re.compile(r"(?:создал(?:\(а\)|а)? группу|created group)", re.IGNORECASE),
-    re.compile(r"(?:добавил(?:\(а\)|а)? |added )", re.IGNORECASE),
-    re.compile(r"(?:удалил(?:\(а\)|а)? (?!данное сообщение|это сообщение)|removed )", re.IGNORECASE),
-    re.compile(r"(?:вышел|вышла|покинул(?:\(а\)|а)? группу|\bleft$)", re.IGNORECASE),
+    re.compile(r"(?:создал(?:\(а\)|а)? (?:группу|сообщество)|created (?:group|this community)|створив(?:\(ла\))? групу)", re.IGNORECASE),
+    re.compile(r"(?:добавил(?:\(а\)|а)? |added |додав(?:\(ла\))? |hat .+ hinzugefügt|añadió a |a ajouté |kişisini ekledi)", re.IGNORECASE),
+    re.compile(r"(?:удалил(?:\(а\)|а)? (?!данное сообщение|это сообщение)|removed |видалив(?:\(ла\))? |hat .+ entfernt|eliminó a |a retiré )", re.IGNORECASE),
+    re.compile(r"(?:вышел|вышла|покинул(?:\(а\)|а)? (?:группу|сообщество)|\bleft$|вийшов|вийшла|hat die gruppe verlassen|salió del grupo|a quitté|gruptan ayrıldı)", re.IGNORECASE),
     re.compile(
-        r"(?:изменил(?:\(а\)|а)? (?:тему|название|значок|иконку|описание|настройки) группы|"
-        r"changed the (?:subject|group name|group description|group settings)|"
-        r"changed this group's icon)",
+        r"(?:изменил(?:\(а\)|а)? (?:тему|название|значок|иконку|описание|настройки) (?:группы|сообщества)|"
+        r"changed the (?:subject|group name|group description|group settings|community)|"
+        r"changed this group's icon|змінив(?:\(ла\))? (?:тему|назву|опис) групи|"
+        r"hat den gruppennamen|cambió el asunto|a modifié le sujet|grup konusunu değiştirdi)",
         re.IGNORECASE,
     ),
-    re.compile(r"(?:присоединил(?:ся|ась)|joined using)", re.IGNORECASE),
-    re.compile(r"(?:теперь администратор|назначил(?:\(а\)|а)? администратором|now an admin)", re.IGNORECASE),
-    re.compile(r"(?:исчезающие сообщения|disappearing messages)", re.IGNORECASE),
+    re.compile(r"(?:присоединил(?:ся|ась)|joined using|приєднався|приєдналася|trat über den einladungslink|se unió mediante|a rejoint via|davet bağlantısıyla katıldı)", re.IGNORECASE),
+    re.compile(r"(?:теперь администратор|назначил(?:\(а\)|а)? администратором|now an admin|тепер адміністратор|ist jetzt admin|ahora es admin|est maintenant admin)", re.IGNORECASE),
+    re.compile(r"(?:исчезающие сообщения|disappearing messages|зникаючі повідомлення|selbstlöschende nachrichten|mensajes temporales|messages éphémères|süreli mesajlar|жоғалатын хабарламалар)", re.IGNORECASE),
 )
 
 _MISSED_CALL_RE = re.compile(
     r"^(?:пропущенный (?:групповой )?(?:голосовой звонок|видеозвонок)|"
     r"missed (?:group )?(?:voice|video) call|"
-    r"(?:голосовой звонок|видеозвонок|voice call|video call))\.?$",
+    r"(?:голосовой звонок|видеозвонок|voice call|video call)|"
+    r"пропущений (?:голосовий дзвінок|відеодзвінок)|"
+    r"verpasster (?:sprach|video)anruf|"
+    r"(?:llamada|videollamada) perdida|"
+    r"appel (?:vocal|vidéo) manqué|"
+    r"cevapsız (?:sesli|görüntülü) arama|"
+    r"қабылданбаған (?:дыбыстық|бейне) қоңырау)\.?$",
     re.IGNORECASE,
 )
 
@@ -225,20 +348,9 @@ def _clean_invisible(text: str) -> str:
 
 
 def _decode_zip_name(info: zipfile.ZipInfo) -> str:
-    """Decode ZIP member filename cleanly even if created without UTF-8 flag on Windows."""
-    name = info.filename
-    if info.flag_bits & 0x800:
-        return name
-    try:
-        raw = name.encode("cp437")
-    except UnicodeEncodeError:
-        return name
-    for enc in ("utf-8", "cp866", "cp1251"):
-        try:
-            return raw.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return name
+    """Decode ZIP member filename cleanly even if created without UTF-8 flag (CP866/CP1251/UTF-8)."""
+    variants = decode_zip_name_variants(info)
+    return variants[0] if variants else info.filename
 
 
 def _normalize_key_nfc(name: str) -> str:
@@ -250,7 +362,7 @@ def _normalize_key_nfd(name: str) -> str:
 
 
 def _clean_chat_title(raw_name: str) -> str:
-    name = _clean_invisible(raw_name).strip()
+    name = unicodedata.normalize("NFC", _clean_invisible(raw_name)).strip()
     for pat in _CHAT_TITLE_PREFIXES:
         name = pat.sub("", name).strip()
     return name or "Чат WhatsApp"
@@ -305,7 +417,11 @@ class _RawHeader:
 
 
 def _parse_raw_header(line: str, style: str | None = None) -> tuple[str, _RawHeader] | None:
-    """Try to parse a cleaned line as an iOS or Android WhatsApp message header."""
+    """Try to parse a cleaned line as an iOS or Android WhatsApp message header.
+
+    Supports non-ASCII Unicode digits (Arabic-Indic, Persian, Devanagari, Fullwidth),
+    dot time separators (FI/IT), spaced AM/PM (a. m. / p. m.), and CJK prefix AM/PM.
+    """
     if style == "ios":
         patterns = (("ios", _IOS_HEADER_RE),)
     elif style == "android":
@@ -313,11 +429,17 @@ def _parse_raw_header(line: str, style: str | None = None) -> tuple[str, _RawHea
     else:
         patterns = (("ios", _IOS_HEADER_RE), ("android", _ANDROID_HEADER_RE))
 
+    # 1-to-1 Unicode digit translation preserves exact string indices for slicing original body.
+    ascii_line = line.translate(_UNICODE_DIGITS_TRANS)
+
     for st, pat in patterns:
-        m = pat.match(line)
+        m = pat.match(ascii_line)
         if not m:
             continue
-        p1_s, sep, p2_s, p3_s, h_s, min_s, sec_s, ampm, body = m.groups()
+        p1_s, sep, p2_s, p3_s, pre_ampm, h_s, _tsep, min_s, sec_s, suf_ampm, _body_ascii = m.groups()
+        # Preserve original script characters inside message body
+        body = line[m.start(11) :]
+        ampm = pre_ampm or suf_ampm
         h = int(h_s)
         minute = int(min_s)
         second = int(sec_s) if sec_s is not None else 0
@@ -356,32 +478,41 @@ def _expand_year(val: int, raw: str) -> int:
 def _to_24h(hour: int, ampm: str | None) -> int | None:
     if not ampm:
         return hour if 0 <= hour <= 23 else None
-    norm = ampm.lower().replace(".", "").strip()
+    norm = re.sub(r"[\s.]+", "", ampm.lower())
     if hour < 1 or hour > 12:
         return None
-    if norm in ("am", "дп"):
+    if norm in ("am", "дп", "오전", "上午", "午前", "ص"):
         return 0 if hour == 12 else hour
-    if norm in ("pm", "пп"):
+    if norm in ("pm", "пп", "오후", "下午", "午後", "م"):
         return 12 if hour == 12 else hour + 12
     return None
 
 
-def _resolve_datetime(hdr: _RawHeader, layout: str) -> datetime | None:
+def _resolve_datetime(
+    hdr: _RawHeader,
+    layout: str,
+    tz_offset_minutes: int | None = None,
+) -> datetime | None:
     """Resolve a _RawHeader into a UTC datetime under the given layout ('DMY', 'MDY', 'YMD')."""
-    if layout == "YMD":
-        if len(hdr.p1_str) != 4 and hdr.p1 <= 31:
+    if len(hdr.p1_str) == 4:
+        # Unambiguous 4-digit leading year (YYYY-MM-DD / YYYY. M. D.)
+        year = hdr.p1
+        month = hdr.p2
+        day = hdr.p3
+    elif layout == "YMD":
+        if hdr.p1 <= 31:
             return None
         year = _expand_year(hdr.p1, hdr.p1_str)
         month = hdr.p2
         day = hdr.p3
     elif layout == "DMY":
-        if len(hdr.p1_str) == 4:
+        if len(hdr.p3_str) not in (2, 4):
             return None
         day = hdr.p1
         month = hdr.p2
         year = _expand_year(hdr.p3, hdr.p3_str)
     elif layout == "MDY":
-        if len(hdr.p1_str) == 4:
+        if len(hdr.p3_str) not in (2, 4):
             return None
         month = hdr.p1
         day = hdr.p2
@@ -395,9 +526,12 @@ def _resolve_datetime(hdr: _RawHeader, layout: str) -> datetime | None:
     if hour24 is None:
         return None
     try:
-        return datetime(year, month, day, hour24, hdr.minute, hdr.second, tzinfo=timezone.utc)
+        dt = datetime(year, month, day, hour24, hdr.minute, hdr.second, tzinfo=timezone.utc)
     except ValueError:
         return None
+    if tz_offset_minutes is not None:
+        dt = dt - timedelta(minutes=tz_offset_minutes)
+    return dt
 
 
 def _header_has_any_valid_date(hdr: _RawHeader) -> bool:
@@ -717,10 +851,11 @@ class _Pass1Summary:
 
 
 class WhatsAppParser(BaseParser):
-    """Streaming parser for WhatsApp chat exports (Android & iOS, RU & EN)."""
+    """Streaming parser for WhatsApp chat exports (Android & iOS; RU, EN & regional locales)."""
 
     name = Source.WHATSAPP.value
     display_name = "WhatsApp"
+    priority = 40
 
     def can_parse(self, path: Path) -> bool:
         target = Path(path)
@@ -835,6 +970,7 @@ class WhatsAppParser(BaseParser):
         self,
         path: Path,
         progress_cb: Callable[[int, int | None, str], None] | None = None,
+        options: dict[str, Any] | None = None,
     ) -> ParseSession:
         target = Path(path)
         fs_target = _safe_fs_path(target)
@@ -844,6 +980,9 @@ class WhatsAppParser(BaseParser):
                 source_hint=self.name,
                 guide_key="whatsapp",
             )
+
+        tz_offset_minutes = parse_tz_offset_minutes(options)
+        source_tz = format_utc_offset(tz_offset_minutes) if tz_offset_minutes is not None else None
 
         stack = ExitStack()
         try:
@@ -890,6 +1029,8 @@ class WhatsAppParser(BaseParser):
                     media_index=media_index,
                     warnings=warnings,
                     progress_cb=progress_cb,
+                    tz_offset_minutes=tz_offset_minutes,
+                    source_tz=source_tz,
                 )
                 yield ParsedChat(
                     chat=chat_info,
@@ -934,17 +1075,18 @@ class WhatsAppParser(BaseParser):
             with zf.open(chat_info_entry, "r") as fb:
                 enc = _detect_text_encoding(fb.read(8192)) or "utf-8-sig"
 
-            # Map decoded relative path -> ZipInfo for reliable media opening
+            # Map ALL decoded encoding variants (UTF-8, CP866, CP1251, NFC/NFD) -> ZipInfo
             zip_lookup: dict[str, zipfile.ZipInfo] = {}
             for info in zf.infolist():
                 if info.filename == chat_info_entry.filename:
                     continue
-                decoded = _decode_zip_name(info)
-                if _is_junk_zip_entry(decoded):
+                variants = decode_zip_name_variants(info)
+                if any(_is_junk_zip_entry(v) for v in variants):
                     continue
-                norm_rel = decoded.replace("\\", "/")
-                zip_lookup[norm_rel] = info
-                media_index.register(norm_rel, info.file_size)
+                for decoded in variants:
+                    norm_rel = decoded.replace("\\", "/")
+                    zip_lookup.setdefault(norm_rel, info)
+                    media_index.register(norm_rel, info.file_size)
 
             def _zip_media_opener(relpath: str) -> BinaryIO | None:
                 zinfo = zip_lookup.get(relpath)
@@ -1177,6 +1319,8 @@ class WhatsAppParser(BaseParser):
         media_index: _MediaIndex,
         warnings: list[ParseWarning],
         progress_cb: Callable[[int, int | None, str], None] | None,
+        tz_offset_minutes: int | None = None,
+        source_tz: str | None = None,
     ) -> Iterator[Message]:
         """Pass 2: stream normalized Message objects one-by-one."""
         current_dt: datetime | None = None
@@ -1192,6 +1336,7 @@ class WhatsAppParser(BaseParser):
                 seq=seq,
                 external_id=external_id,
                 dt_utc=current_dt,  # type: ignore[arg-type]
+                source_tz=source_tz,
                 first_body=current_first_body,
                 extra_lines=current_extra_lines,
                 media_index=media_index,
@@ -1203,7 +1348,7 @@ class WhatsAppParser(BaseParser):
                 parsed = _parse_raw_header(line, style=pass1.style)
                 dt_utc: datetime | None = None
                 if parsed is not None:
-                    dt_utc = _resolve_datetime(parsed[1], pass1.layout)
+                    dt_utc = _resolve_datetime(parsed[1], pass1.layout, tz_offset_minutes=tz_offset_minutes)
 
                 if parsed is not None and dt_utc is not None:
                     if current_dt is not None:
@@ -1237,6 +1382,7 @@ class WhatsAppParser(BaseParser):
         seq: int,
         external_id: str,
         dt_utc: datetime,
+        source_tz: str | None,
         first_body: str,
         extra_lines: list[str],
         media_index: _MediaIndex,
@@ -1258,7 +1404,7 @@ class WhatsAppParser(BaseParser):
                 chat_id=external_id,
                 msg_id=msg_id,
                 timestamp_utc=dt_utc,
-                source_tz=None,
+                source_tz=source_tz,
                 author="",
                 text=raw_text.strip(),
                 type=MessageType.SYSTEM,
@@ -1274,14 +1420,14 @@ class WhatsAppParser(BaseParser):
 
         stripped_text = raw_text.strip()
 
-        # 2. Missed calls (even if iOS attributed them to an author)
+        # 2. Missed calls (even if iOS attributed them to an author; kept MessageType.SYSTEM for compat)
         if _is_missed_call(stripped_text):
             return Message(
                 source=Source.WHATSAPP.value,
                 chat_id=external_id,
                 msg_id=msg_id,
                 timestamp_utc=dt_utc,
-                source_tz=None,
+                source_tz=source_tz,
                 author=author,
                 text=stripped_text,
                 type=MessageType.SYSTEM,
@@ -1296,10 +1442,37 @@ class WhatsAppParser(BaseParser):
                 chat_id=external_id,
                 msg_id=msg_id,
                 timestamp_utc=dt_utc,
-                source_tz=None,
+                source_tz=source_tz,
                 author=author,
                 text=stripped_text,
                 type=MessageType.DELETED,
+                edited=edited_dt,
+                extra=extra,
+            )
+
+        # 3b. View Once photo/video
+        vo_kind = _VIEW_ONCE_MAP.get(stripped_text.lower())
+        if vo_kind is not None:
+            extra["view_once"] = True
+            return Message(
+                source=Source.WHATSAPP.value,
+                chat_id=external_id,
+                msg_id=msg_id,
+                timestamp_utc=dt_utc,
+                source_tz=source_tz,
+                author=author,
+                text="",
+                type=MessageType.MEDIA,
+                media=[
+                    MediaItem(
+                        kind=vo_kind,
+                        filename="",
+                        source_path=None,
+                        mime_type=None,
+                        missing=True,
+                        missing_reason="одноразовый просмотр (View Once)",
+                    )
+                ],
                 edited=edited_dt,
                 extra=extra,
             )
@@ -1313,7 +1486,7 @@ class WhatsAppParser(BaseParser):
                 chat_id=external_id,
                 msg_id=msg_id,
                 timestamp_utc=dt_utc,
-                source_tz=None,
+                source_tz=source_tz,
                 author=author,
                 text=stripped_text,
                 type=MessageType.POLL,
@@ -1333,7 +1506,7 @@ class WhatsAppParser(BaseParser):
                 chat_id=external_id,
                 msg_id=msg_id,
                 timestamp_utc=dt_utc,
-                source_tz=None,
+                source_tz=source_tz,
                 author=author,
                 text=caption_text,
                 entities=entities,
@@ -1358,7 +1531,7 @@ class WhatsAppParser(BaseParser):
                 chat_id=external_id,
                 msg_id=msg_id,
                 timestamp_utc=dt_utc,
-                source_tz=None,
+                source_tz=source_tz,
                 author=author,
                 text=stripped_text,
                 entities=_extract_url_entities(stripped_text),
@@ -1374,7 +1547,7 @@ class WhatsAppParser(BaseParser):
                 chat_id=external_id,
                 msg_id=msg_id,
                 timestamp_utc=dt_utc,
-                source_tz=None,
+                source_tz=source_tz,
                 author=author,
                 text=stripped_text,
                 type=MessageType.LOCATION,
@@ -1388,7 +1561,7 @@ class WhatsAppParser(BaseParser):
             chat_id=external_id,
             msg_id=msg_id,
             timestamp_utc=dt_utc,
-            source_tz=None,
+            source_tz=source_tz,
             author=author,
             text=stripped_text,
             entities=_extract_url_entities(stripped_text),

@@ -1,13 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { BarChart3 } from 'lucide-react'
 import { api } from '../api'
-import type { ChatStatsResponse, ChatSummary } from '../types'
-import {
-  formatMessagesCount,
-  formatNumber,
-  formatYmdShort,
-  sourceKindFromChat,
-} from '../utils'
+import type { ChatStatsResponse, ChatSummary, PlatformMeta, SourceStatsEntry } from '../types'
+import { formatChatsCount, formatMessagesCount, formatNumber, formatYmdShort } from '../utils'
+import { getPlatformInfo, getPlatformSourcesFromChat, platformStyleVars } from '../platforms'
 import { SourceMark } from '../components/Parts'
 
 const MEDIA_KIND_LABELS: Record<string, string> = {
@@ -31,32 +27,42 @@ const WEEKDAY_ACCUSATIVE: Record<string, string> = {
   Вс: 'воскресеньям',
 }
 
-const AUTHOR_BAR_COLORS = [
-  'bg-accent',
-  'bg-rule-2',
-  'bg-wa',
-  'bg-tg',
-  'bg-ink-3',
-]
+const AUTHOR_BAR_COLORS = ['bg-accent', 'bg-rule-2', 'bg-wa', 'bg-tg', 'bg-ink-3']
 
 export function StatsScreen({
   chats,
   initialTargetId,
+  customPlatforms,
   onSearchWord,
 }: {
   chats: ChatSummary[]
   initialTargetId?: string | null
+  customPlatforms?: PlatformMeta[]
   onSearchWord: (word: string) => void
 }) {
   const [selectedTarget, setSelectedTarget] = useState<string>(initialTargetId || 'all')
+  const [sourceFilter, setSourceFilter] = useState<string>('')
   const [stats, setStats] = useState<ChatStatsResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [timelineMode, setTimelineMode] = useState<'years' | 'days'>('years')
 
+  const availablePlatforms = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const c of chats) {
+      for (const s of getPlatformSourcesFromChat(c)) {
+        counts.set(s, (counts.get(s) || 0) + 1)
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([slug, count]) => ({ slug, count }))
+  }, [chats])
+
   useEffect(() => {
     if (initialTargetId) {
       setSelectedTarget(initialTargetId)
+      setSourceFilter('')
     }
   }, [initialTargetId])
 
@@ -65,7 +71,14 @@ export function StatsScreen({
     setLoading(true)
     setError(null)
     api
-      .getStats(selectedTarget, ctrl.signal)
+      .getStats(
+        selectedTarget,
+        {
+          source: selectedTarget === 'all' && sourceFilter ? sourceFilter : null,
+          signal: ctrl.signal,
+        },
+        ctrl.signal,
+      )
       .then((res) => setStats(res))
       .catch((err) => {
         if ((err as Error).name !== 'AbortError') {
@@ -74,9 +87,45 @@ export function StatsScreen({
       })
       .finally(() => setLoading(false))
     return () => ctrl.abort()
-  }, [selectedTarget])
+  }, [selectedTarget, sourceFilter])
 
   const selectedChat = chats.find((c) => c.target_id === selectedTarget) || null
+
+  const sourceBreakdown = useMemo<SourceStatsEntry[]>(() => {
+    if (selectedTarget !== 'all') return []
+    if (Array.isArray(stats?.by_source) && stats!.by_source!.length > 0) {
+      return [...stats!.by_source!]
+        .filter((s) => s.messages > 0 || s.chats > 0)
+        .sort((a, b) => b.messages - a.messages)
+    }
+    // Fallback derived from chat summaries if backend hasn't populated by_source
+    const map = new Map<string, SourceStatsEntry>()
+    for (const c of chats) {
+      const srcs = getPlatformSourcesFromChat(c)
+      const perSourceMsgs = srcs.length > 0 ? Math.round((c.message_count || 0) / srcs.length) : 0
+      for (const s of srcs) {
+        const info = getPlatformInfo(s, customPlatforms)
+        const prev = map.get(s)
+        if (prev) {
+          prev.chats += 1
+          prev.messages += perSourceMsgs
+        } else {
+          map.set(s, {
+            source: s,
+            label: info.label,
+            chats: 1,
+            messages: perSourceMsgs,
+          })
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.messages - a.messages)
+  }, [selectedTarget, stats?.by_source, chats, customPlatforms])
+
+  const totalSourceMessages = useMemo(
+    () => sourceBreakdown.reduce((acc, s) => acc + Math.max(0, Number(s.messages || 0)), 0),
+    [sourceBreakdown],
+  )
 
   const yearlyBars = useMemo(() => {
     const byYear = new Map<string, number>()
@@ -129,13 +178,16 @@ export function StatsScreen({
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-[1040px] px-5 pt-6 pb-14 sm:px-8 lg:px-10 lg:pt-9">
-        {/* Выбор переписки */}
+        {/* Выбор переписки и платформы */}
         <div className="flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-2 text-[13px] text-ink-2">
             <span>Переписка:</span>
             <select
               value={selectedTarget}
-              onChange={(e) => setSelectedTarget(e.target.value)}
+              onChange={(e) => {
+                setSelectedTarget(e.target.value)
+                if (e.target.value !== 'all') setSourceFilter('')
+              }}
               aria-label="Выбрать переписку для статистики"
               data-testid="stats-chat-select"
               className="h-9 cursor-pointer rounded-lg border border-rule bg-sheet px-3 text-[13.5px] font-medium text-ink outline-none focus:border-accent"
@@ -148,7 +200,36 @@ export function StatsScreen({
               ))}
             </select>
           </label>
-          {selectedChat && <SourceMark source={sourceKindFromChat(selectedChat)} />}
+
+          {selectedTarget === 'all' && availablePlatforms.length > 1 && (
+            <label className="flex items-center gap-2 text-[13px] text-ink-2">
+              <span>Платформа:</span>
+              <select
+                value={sourceFilter}
+                onChange={(e) => setSourceFilter(e.target.value)}
+                aria-label="Фильтр статистики по платформе"
+                data-testid="stats-platform-select"
+                className="h-9 cursor-pointer rounded-lg border border-rule bg-sheet px-3 text-[13.5px] text-ink outline-none focus:border-accent"
+              >
+                <option value="">Все платформы</option>
+                {availablePlatforms.map(({ slug }) => {
+                  const info = getPlatformInfo(slug, customPlatforms)
+                  return (
+                    <option key={slug} value={slug}>
+                      {info.label}
+                    </option>
+                  )
+                })}
+              </select>
+            </label>
+          )}
+
+          {selectedChat && (
+            <SourceMark
+              sources={getPlatformSourcesFromChat(selectedChat)}
+              customPlatforms={customPlatforms}
+            />
+          )}
         </div>
 
         {loading ? (
@@ -197,6 +278,86 @@ export function StatsScreen({
               </div>
             </dl>
 
+            {/* По платформам (только в режиме «Весь архив») */}
+            {selectedTarget === 'all' && sourceBreakdown.length > 0 && (
+              <section className="mt-10" data-testid="stats-by-source">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="font-serif text-[19px] font-medium">По платформам</h2>
+                  {sourceFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setSourceFilter('')}
+                      className="cursor-pointer text-[12.5px] text-accent underline-offset-4 hover:underline"
+                    >
+                      Показать все платформы
+                    </button>
+                  )}
+                </div>
+
+                {totalSourceMessages > 0 && (
+                  <div className="mt-4 flex h-3 overflow-hidden rounded-full bg-sheet-2">
+                    {sourceBreakdown.map((entry) => {
+                      const info = getPlatformInfo(entry.source, customPlatforms)
+                      const pct = (entry.messages / totalSourceMessages) * 100
+                      if (pct <= 0) return null
+                      return (
+                        <div
+                          key={entry.source}
+                          title={`${info.label}: ${formatMessagesCount(entry.messages)} (${pct.toFixed(1)}%)`}
+                          style={
+                            info.isCustom
+                              ? ({
+                                  ...(platformStyleVars(info) as React.CSSProperties),
+                                  width: `${Math.max(1.5, pct)}%`,
+                                } as React.CSSProperties)
+                              : {
+                                  backgroundColor: info.colorCss,
+                                  width: `${Math.max(1.5, pct)}%`,
+                                }
+                          }
+                          className={info.isCustom ? 'cbk-src-dot' : ''}
+                        />
+                      )
+                    })}
+                  </div>
+                )}
+
+                <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                  {sourceBreakdown.map((entry) => {
+                    const info = getPlatformInfo(entry.source, customPlatforms)
+                    const pct =
+                      totalSourceMessages > 0
+                        ? ((entry.messages / totalSourceMessages) * 100).toFixed(1).replace('.', ',')
+                        : '0'
+                    const isSelected = sourceFilter === entry.source
+                    return (
+                      <button
+                        key={entry.source}
+                        type="button"
+                        onClick={() => setSourceFilter(isSelected ? '' : entry.source)}
+                        className={`flex cursor-pointer items-center gap-3 rounded-lg border px-3.5 py-2.5 text-left text-[13.5px] transition-colors ${
+                          isSelected
+                            ? 'border-accent bg-accent-soft/50'
+                            : 'border-rule bg-sheet hover:border-rule-2'
+                        }`}
+                      >
+                        <SourceMark
+                          source={entry.source}
+                          customPlatforms={customPlatforms}
+                          showDot
+                          className="text-[13px]"
+                        />
+                        <span className="text-[12.5px] text-ink-3">{pct}%</span>
+                        <span className="ml-auto text-right text-[12.5px] text-ink-2">
+                          {formatMessagesCount(entry.messages)} · {formatChatsCount(entry.chats)}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </section>
+            )}
+
             {/* Активность по годам / по дням */}
             <section className="mt-10">
               <div className="flex flex-wrap items-baseline justify-between gap-3">
@@ -205,9 +366,7 @@ export function StatsScreen({
                     {useYearsView ? 'Год за годом' : 'Активность по дням'}
                   </h2>
                   <p className="mt-1 text-[13px] text-ink-3">
-                    {useYearsView
-                      ? 'Сообщений в год.'
-                      : `Последние ${dailyBars.length} активных дней.`}
+                    {useYearsView ? 'Сообщений в год.' : `Последние ${dailyBars.length} активных дней.`}
                   </p>
                 </div>
                 {yearlyBars.length >= 2 && (

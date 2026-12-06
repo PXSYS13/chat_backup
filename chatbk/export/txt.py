@@ -3,22 +3,23 @@
 from __future__ import annotations
 
 import csv
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from chatbk.core.db import ArchiveDB
 from chatbk.core.media import safe_fs_path
+from chatbk.core.platforms import (
+    BUILTIN_PLATFORMS,
+    format_source_label,
+    get_platform_meta,
+)
 
-_SOURCE_NAMES: dict[str, str] = {
-    "whatsapp": "WhatsApp",
-    "telegram": "Telegram",
-}
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
-_SOURCE_SHORT: dict[str, str] = {
-    "whatsapp": "WA",
-    "telegram": "TG",
-}
+# Maintained from centralized platforms registry for backward-compatible imports.
+_SOURCE_NAMES: dict[str, str] = {p.slug: p.display_name for p in BUILTIN_PLATFORMS}
+_SOURCE_SHORT: dict[str, str] = {p.slug: p.short_label for p in BUILTIN_PLATFORMS}
 
 _MEDIA_KIND_RU: dict[str, str] = {
     "photo": "Фото",
@@ -31,6 +32,10 @@ _MEDIA_KIND_RU: dict[str, str] = {
     "contact": "Контакт",
     "other": "Вложение",
 }
+
+
+def _unix_sec_to_dt(ts: int) -> datetime:
+    return _EPOCH_UTC + timedelta(seconds=int(ts))
 
 
 def _format_media_summary(media: list[dict[str, Any]]) -> str:
@@ -72,8 +77,9 @@ def export_chat_txt(db: ArchiveDB, target_id: str, output_path: Path) -> Path:
     out = Path(output_path)
     safe_fs_path(out.parent).mkdir(parents=True, exist_ok=True)
 
+    custom_map = db.get_custom_platform_map()
     sources = chat.get("sources") or []
-    sources_str = ", ".join(_SOURCE_NAMES.get(s, s) for s in sources) or "Неизвестно"
+    sources_str = format_source_label(sources, custom_map, sep=", ") or "Неизвестно"
     multi_source = len(sources) > 1
 
     with open(safe_fs_path(out), "w", encoding="utf-8", newline="\n") as fp:
@@ -86,7 +92,7 @@ def export_chat_txt(db: ArchiveDB, target_id: str, output_path: Path) -> Path:
         current_day: str | None = None
         for msg in db.iter_all_messages(target_id):
             ts = int(msg["timestamp_utc"])
-            dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+            dt = _unix_sec_to_dt(ts)
             day_str = dt.strftime("%d.%m.%Y")
             time_str = dt.strftime("%H:%M:%S")
 
@@ -99,7 +105,8 @@ def export_chat_txt(db: ArchiveDB, target_id: str, output_path: Path) -> Path:
             if not author:
                 author = "Система" if msg_type == "system" else "Без имени"
 
-            src_tag = f" [{_SOURCE_SHORT.get(msg['source'], msg['source'])}]" if multi_source else ""
+            src_short = get_platform_meta(str(msg.get("source") or ""), custom_map).short_label
+            src_tag = f" [{src_short}]" if multi_source else ""
             edited_tag = " (изменено)" if msg.get("edited") else ""
 
             fp.write(f"[{time_str}]{src_tag} {author}{edited_tag}:\n")

@@ -7,13 +7,14 @@ import type {
   DroppedFileEntry,
   HomeOverview,
   PhoneStatus,
+  PlatformMeta,
   RawChat,
   Section,
   Theme,
   ToastItem,
 } from './types'
 import { collectDroppedEntries, formatMessagesCount } from './utils'
-import { Shell } from './components/Shell'
+import { Shell, type SidebarSyncStatus } from './components/Shell'
 import { Lightbox, type LightboxEntry } from './components/Lightbox'
 import { HomeScreen } from './screens/HomeScreen'
 import { ArchiveScreen } from './screens/ArchiveScreen'
@@ -23,6 +24,7 @@ import { SearchScreen } from './screens/SearchScreen'
 import { StatsScreen } from './screens/StatsScreen'
 import { ImportScreen, type ImportTab } from './screens/ImportScreen'
 import { PhoneScreen } from './screens/PhoneScreen'
+import { ConnectionsScreen } from './screens/ConnectionsScreen'
 import { MergeScreen } from './screens/MergeScreen'
 import { ExportScreen } from './screens/ExportScreen'
 
@@ -47,6 +49,8 @@ export default function App() {
   const [chats, setChats] = useState<ChatSummary[]>([])
   const [rawChats, setRawChats] = useState<RawChat[]>([])
   const [home, setHome] = useState<HomeOverview | null>(null)
+  const [customPlatforms, setCustomPlatforms] = useState<PlatformMeta[]>([])
+  const [syncStatus, setSyncStatus] = useState<SidebarSyncStatus | null>(null)
   const [initialLoading, setInitialLoading] = useState(true)
 
   const [activeTargetId, setActiveTargetId] = useState<string | null>(null)
@@ -111,13 +115,35 @@ export default function App() {
     }
   }, [])
 
+  const refreshConnectionsMeta = useCallback(async () => {
+    try {
+      const res = await api.fetchConnections()
+      const list = res.connections || []
+      const enabledConns = list.filter((c) => c.enabled)
+      const runningCount = Math.max(
+        Number(res.scheduler?.active_runs || 0),
+        list.filter((c) => c.is_running).length,
+      )
+      setSyncStatus({
+        activeConnections: enabledConns.length,
+        activeRuns: runningCount,
+        hasError: enabledConns.some((c) => Boolean(c.last_error)),
+        paused: Boolean(res.scheduler?.paused),
+      })
+    } catch {
+      // Silently tolerate older backend without /api/connections
+    }
+  }, [])
+
   const refreshAll = useCallback(
     async (preferTargetId?: string | null) => {
       try {
-        const [st, ch, hm] = await Promise.all([
+        const [st, ch, hm, platRes, connRes] = await Promise.all([
           api.getStatus().catch(() => null),
           api.getChats().catch(() => null),
           api.getHome().catch(() => null),
+          api.fetchPlatforms().catch(() => null),
+          api.fetchConnections().catch(() => null),
         ])
         if (st) setStatus(st)
         if (ch) {
@@ -134,6 +160,29 @@ export default function App() {
           })
         }
         if (hm) setHome(hm)
+        if (platRes && Array.isArray(platRes.platforms)) {
+          setCustomPlatforms(platRes.platforms)
+        }
+        if (connRes) {
+          const list = connRes.connections || []
+          const enabledConns = list.filter((c) => c.enabled)
+          setSyncStatus({
+            activeConnections: enabledConns.length,
+            activeRuns: Math.max(
+              Number(connRes.scheduler?.active_runs || 0),
+              list.filter((c) => c.is_running).length,
+            ),
+            hasError: enabledConns.some((c) => Boolean(c.last_error)),
+            paused: Boolean(connRes.scheduler?.paused),
+          })
+        } else if (st?.sync) {
+          setSyncStatus({
+            activeConnections: st.sync.enabled_connections ?? st.sync.active_connections ?? 0,
+            activeRuns: st.sync.active_runs ?? 0,
+            hasError: Boolean(st.sync.error_connections && st.sync.error_connections > 0),
+            paused: Boolean(st.sync.paused),
+          })
+        }
       } finally {
         setInitialLoading(false)
       }
@@ -326,6 +375,7 @@ export default function App() {
       phoneActive={Boolean(phoneStatus?.active)}
       phoneExpiresIn={phoneExpiresIn}
       meta={sidebarMeta}
+      syncStatus={syncStatus}
       onNavigate={(s) => {
         if (s === 'import') setImportInitialTab('upload')
         setSection(s)
@@ -337,6 +387,7 @@ export default function App() {
           home={home}
           chats={chats}
           loading={initialLoading}
+          customPlatforms={customPlatforms}
           onNavigate={setSection}
           onOpenChat={openChat}
           onOpenMessage={openMessage}
@@ -354,6 +405,7 @@ export default function App() {
           chats={chats}
           activeTargetId={activeTargetId}
           jumpRequest={jumpRequest}
+          customPlatforms={customPlatforms}
           onSelectChat={(id) => {
             setActiveTargetId(id)
             setJumpRequest(null)
@@ -379,6 +431,7 @@ export default function App() {
       {section === 'media' && (
         <MediaScreen
           chats={chats}
+          customPlatforms={customPlatforms}
           onOpenMessage={openMessage}
           onToggleFavorite={handleToggleFavorite}
         />
@@ -386,6 +439,7 @@ export default function App() {
 
       {section === 'favorites' && (
         <FavoritesScreen
+          customPlatforms={customPlatforms}
           onNavigate={setSection}
           onOpenMessage={openMessage}
           onFavoritesChanged={() => void refreshHome()}
@@ -398,6 +452,7 @@ export default function App() {
           chats={chats}
           initialQuery={searchInitialQuery}
           activeTargetId={activeTargetId}
+          customPlatforms={customPlatforms}
           onOpenMessage={openMessage}
         />
       )}
@@ -406,6 +461,7 @@ export default function App() {
         <StatsScreen
           chats={chats}
           initialTargetId={statsTargetId}
+          customPlatforms={customPlatforms}
           onSearchWord={(w) => {
             setSearchInitialQuery(w)
             setSection('search')
@@ -418,6 +474,14 @@ export default function App() {
           initialTab={importInitialTab}
           pendingEntries={pendingDropEntries}
           importsHistory={status?.imports || []}
+          customPlatforms={customPlatforms}
+          onPlatformCreated={(platform) => {
+            setCustomPlatforms((prev) => [
+              ...prev.filter((p) => p.slug !== platform.slug),
+              platform,
+            ])
+            notify(`Создан источник «${platform.display_name}»`, 'success')
+          }}
           onClearPendingEntries={() => setPendingDropEntries(null)}
           onImportComplete={async (firstTarget) => {
             await refreshAll(firstTarget)
@@ -437,10 +501,20 @@ export default function App() {
         />
       )}
 
+      {section === 'connections' && (
+        <ConnectionsScreen
+          customPlatforms={customPlatforms}
+          onConnectionsChanged={() => void refreshConnectionsMeta()}
+          onDataChanged={() => refreshAll()}
+          onNotify={notify}
+        />
+      )}
+
       {section === 'merge' && (
         <MergeScreen
           chats={chats}
           rawChats={rawChats}
+          customPlatforms={customPlatforms}
           onMerged={async (targetId, title) => {
             await refreshAll(targetId)
             notify(`Переписка «${title}» объединена`, 'success', {
@@ -459,6 +533,8 @@ export default function App() {
         <ExportScreen
           chats={chats}
           initialTargetId={exportTargetId}
+          customPlatforms={customPlatforms}
+          diskBytes={home?.summary?.disk_bytes ?? null}
           onNotify={notify}
         />
       )}
@@ -478,15 +554,15 @@ export default function App() {
 
       {/* Глобальный оверлей перетаскивания файла/папки */}
       {globalDragActive && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-paper/85 p-6 backdrop-blur-sm">
-          <div className="flex w-full max-w-[560px] flex-col items-center rounded-3xl border-2 border-dashed border-accent bg-sheet px-8 py-14 text-center shadow-print">
+        <div className="cbk-fade-in fixed inset-0 z-50 grid place-items-center bg-paper/85 p-6 backdrop-blur-sm">
+          <div className="cbk-zoom-in flex w-full max-w-[560px] flex-col items-center rounded-3xl border-2 border-dashed border-accent bg-sheet px-8 py-14 text-center shadow-print">
             <FolderDown size={36} strokeWidth={1.4} className="text-accent" />
             <p className="mt-4 font-serif text-[24px] leading-snug">
               Отпустите, чтобы добавить в архив
             </p>
             <p className="mt-2 text-[13.5px] text-ink-2">
-              Поддерживаются .zip, .txt, result.json и папки экспорта WhatsApp / Telegram — всё остаётся на этом
-              компьютере.
+              Поддерживаются .zip, .txt, .json, .html, .csv, .js, viber.db и папки экспорта из любых мессенджеров и
+              соцсетей — всё остаётся на этом компьютере.
             </p>
           </div>
         </div>
@@ -502,7 +578,7 @@ export default function App() {
             <div
               key={t.id}
               role="status"
-              className="pointer-events-auto flex w-[min(92vw,460px)] items-center gap-3 rounded-xl bg-ink px-4 py-3 text-paper shadow-print"
+              className="cbk-toast-in pointer-events-auto flex w-[min(92vw,460px)] items-center gap-3 rounded-xl bg-ink px-4 py-3 text-paper shadow-print"
             >
               <Check size={16} strokeWidth={2.2} className="shrink-0" />
               <span className="min-w-0 flex-1 text-[13.5px]">{t.text}</span>

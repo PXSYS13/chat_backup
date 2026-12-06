@@ -1,4 +1,5 @@
 import type { ChatSummary, DroppedFileEntry, SourceKind } from './types'
+import { getPlatformSourcesFromChat, normalizePlatformSlug } from './platforms'
 
 export const MONTHS_RU_NOM = [
   'Январь',
@@ -182,16 +183,29 @@ export function initialsForTitle(title: string): string {
   return Array.from(clean).slice(0, 2).join('').toUpperCase()
 }
 
-export function sourceKindFromChat(chat: Pick<ChatSummary, 'kind' | 'sources'>): SourceKind {
-  if (chat.kind === 'group' || (chat.sources && chat.sources.length > 1)) return 'merged'
-  const first = chat.sources?.[0]
-  return first === 'whatsapp' ? 'whatsapp' : 'telegram'
+export function formatSpanYears(
+  firstTs: number | null | undefined,
+  lastTs: number | null | undefined,
+): string {
+  if (!firstTs && !lastTs) return ''
+  if (!firstTs && lastTs) return `до ${formatShortDate(lastTs)}`
+  const y1 = new Date(Number(firstTs) * 1000).getFullYear()
+  if (!lastTs) return String(y1)
+  const y2 = new Date(Number(lastTs) * 1000).getFullYear()
+  if (!Number.isFinite(y1) || !Number.isFinite(y2)) return ''
+  return y1 === y2 ? String(y1) : `${y1} — ${y2}`
+}
+
+export function sourceKindFromChat(
+  chat: Pick<ChatSummary, 'kind' | 'sources'> & { source?: string | null },
+): SourceKind {
+  const sources = getPlatformSourcesFromChat(chat)
+  if (chat.kind === 'group' || sources.length > 1) return 'merged'
+  return sources[0] || 'generic'
 }
 
 export function normalizeSource(src: string | null | undefined): SourceKind {
-  if (src === 'merged') return 'merged'
-  if (src === 'whatsapp') return 'whatsapp'
-  return 'telegram'
+  return normalizePlatformSlug(src)
 }
 
 export function encodeMediaUrl(storedRelpath: string | null | undefined): string {

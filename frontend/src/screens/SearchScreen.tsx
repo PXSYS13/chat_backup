@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Search, X } from 'lucide-react'
 import { api } from '../api'
-import type { AuthorInfo, ChatSummary, SearchHit } from '../types'
+import type { AuthorInfo, ChatSummary, PlatformMeta, SearchHit } from '../types'
 import {
   encodeMediaUrl,
   formatChatsCount,
@@ -11,6 +11,7 @@ import {
   formatTimeHM,
   pluralRu,
 } from '../utils'
+import { getPlatformInfo, getPlatformSourcesFromChat, platformStyleVars } from '../platforms'
 import { Button, HighlightText, SourceMark } from '../components/Parts'
 
 const FILTER_TYPES: { id: string; label: string }[] = [
@@ -30,16 +31,19 @@ export function SearchScreen({
   chats,
   initialQuery,
   activeTargetId,
+  customPlatforms,
   onOpenMessage,
 }: {
   chats: ChatSummary[]
   initialQuery?: string
   activeTargetId: string | null
+  customPlatforms?: PlatformMeta[]
   onOpenMessage: (targetId: string, msgId: number) => void
 }) {
   const [query, setQuery] = useState(initialQuery || '')
   const [scope, setScope] = useState<'all' | 'one'>('all')
   const [selectedTarget, setSelectedTarget] = useState<string>(activeTargetId || chats[0]?.target_id || '')
+  const [sourceFilter, setSourceFilter] = useState('')
   const [author, setAuthor] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
@@ -54,6 +58,24 @@ export function SearchScreen({
   const [hasSearched, setHasSearched] = useState(false)
 
   const inputRef = useRef<HTMLInputElement | null>(null)
+
+  const chatsByTarget = useMemo(() => {
+    const map = new Map<string, ChatSummary>()
+    for (const c of chats) map.set(c.target_id, c)
+    return map
+  }, [chats])
+
+  const availablePlatforms = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const c of chats) {
+      for (const s of getPlatformSourcesFromChat(c)) {
+        counts.set(s, (counts.get(s) || 0) + 1)
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([slug, count]) => ({ slug, count }))
+  }, [chats])
 
   useEffect(() => {
     if (initialQuery != null && initialQuery !== '') {
@@ -87,7 +109,13 @@ export function SearchScreen({
   }, [authors])
 
   const hasAnyFilter = Boolean(
-    query.trim() || (scope === 'one' && selectedTarget) || author || dateFrom || dateTo || filterType,
+    query.trim() ||
+      (scope === 'one' && selectedTarget) ||
+      sourceFilter ||
+      author ||
+      dateFrom ||
+      dateTo ||
+      filterType,
   )
 
   useEffect(() => {
@@ -108,6 +136,7 @@ export function SearchScreen({
           {
             q: query.trim() || undefined,
             target_id: scope === 'one' && selectedTarget ? selectedTarget : null,
+            source: sourceFilter || null,
             author: author || null,
             date_from: dateFrom || null,
             date_to: dateTo || null,
@@ -133,7 +162,7 @@ export function SearchScreen({
       window.clearTimeout(timer)
       ctrl.abort()
     }
-  }, [query, scope, selectedTarget, author, dateFrom, dateTo, filterType, hasAnyFilter])
+  }, [query, scope, selectedTarget, sourceFilter, author, dateFrom, dateTo, filterType, hasAnyFilter])
 
   async function loadMore() {
     if (loadingMore || items.length >= total) return
@@ -142,6 +171,7 @@ export function SearchScreen({
       const res = await api.search({
         q: query.trim() || undefined,
         target_id: scope === 'one' && selectedTarget ? selectedTarget : null,
+        source: sourceFilter || null,
         author: author || null,
         date_from: dateFrom || null,
         date_to: dateTo || null,
@@ -162,31 +192,48 @@ export function SearchScreen({
   const groupedHits = useMemo(() => {
     const groups = new Map<
       string,
-      { targetId: string; chatTitle: string; source: string; hits: SearchHit[] }
+      { targetId: string; chatTitle: string; source: string; sources: string[]; isMerged: boolean; hits: SearchHit[] }
     >()
     for (const h of items) {
       const existing = groups.get(h.target_id)
       if (existing) {
         existing.hits.push(h)
+        if (h.source && !existing.sources.includes(h.source)) {
+          existing.sources.push(h.source)
+        }
       } else {
+        const chatMeta = chatsByTarget.get(h.target_id)
+        const sources = chatMeta
+          ? getPlatformSourcesFromChat(chatMeta)
+          : h.source
+            ? [h.source]
+            : []
+        const isMerged = h.target_id.startsWith('g:') || sources.length > 1
         groups.set(h.target_id, {
           targetId: h.target_id,
-          chatTitle: h.chat_title || 'Переписка',
-          source: h.target_id.startsWith('g:') ? 'merged' : h.source,
+          chatTitle: h.chat_title || chatMeta?.title || 'Переписка',
+          source: isMerged ? 'merged' : h.source,
+          sources,
+          isMerged,
           hits: [h],
         })
       }
     }
     return Array.from(groups.values())
-  }, [items])
+  }, [items, chatsByTarget])
 
   function resetFilters() {
     setScope('all')
+    setSourceFilter('')
     setAuthor('')
     setDateFrom('')
     setDateTo('')
     setFilterType('')
   }
+
+  const hasSidebarFilter = Boolean(
+    scope === 'one' || sourceFilter || author || dateFrom || dateTo || filterType,
+  )
 
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -236,17 +283,18 @@ export function SearchScreen({
             <div className="py-14">
               <p className="font-serif text-[22px] text-ink">Введите слово или выберите фильтр</p>
               <p className="mt-2 max-w-md text-[14px] leading-relaxed text-ink-2">
-                Можно искать по тексту сообщений, имени автора, периоду дат или типу вложений — фото, голосовым,
-                ссылкам и опросам.
+                Можно искать по тексту сообщений, платформе, имени автора, периоду дат или типу вложений — фото,
+                голосовым, ссылкам и опросам.
               </p>
             </div>
           ) : items.length === 0 ? (
             <div className="py-14">
               <p className="font-serif text-[22px]">Ничего не нашлось</p>
               <p className="mt-2 max-w-md text-[14px] leading-relaxed text-ink-2">
-                Попробуйте убрать фильтр по датам или поискать по всему архиву, а не только в одной переписке.
+                Попробуйте убрать фильтр по датам или платформе либо поискать по всему архиву, а не только в одной
+                переписке.
               </p>
-              {(scope === 'one' || author || dateFrom || dateTo || filterType) && (
+              {hasSidebarFilter && (
                 <Button variant="line" size="sm" className="mt-4" onClick={resetFilters}>
                   Сбросить фильтры
                 </Button>
@@ -263,7 +311,11 @@ export function SearchScreen({
                 <div key={g.targetId} className="border-t border-rule pt-4 pb-6">
                   <div className="mb-3 flex items-baseline gap-3">
                     <h2 className="font-serif text-[18px] font-medium">{g.chatTitle}</h2>
-                    <SourceMark source={g.source} />
+                    <SourceMark
+                      sources={g.sources}
+                      source={g.source}
+                      customPlatforms={customPlatforms}
+                    />
                     <span className="ml-auto text-[12px] text-ink-3">
                       {g.hits.length}{' '}
                       {pluralRu(g.hits.length, 'совпадение', 'совпадения', 'совпадений')}
@@ -291,6 +343,14 @@ export function SearchScreen({
                             <div className="w-24 shrink-0 pt-0.5 text-[12px] leading-tight text-ink-3">
                               <div>{formatShortDate(h.timestamp_utc)}</div>
                               <div>{formatTimeHM(h.timestamp_utc)}</div>
+                              {g.isMerged && h.source && (
+                                <SourceMark
+                                  source={h.source}
+                                  customPlatforms={customPlatforms}
+                                  compact
+                                  className="mt-1 block opacity-85"
+                                />
+                              )}
                             </div>
                             <div className="min-w-0 flex-1 text-[14px] leading-relaxed">
                               {h.author && <span className="font-medium text-ink-2">{h.author}: </span>}
@@ -365,6 +425,56 @@ export function SearchScreen({
               )}
             </FilterBlock>
 
+            {availablePlatforms.length > 1 && (
+              <FilterBlock title="Платформа">
+                <div className="flex flex-wrap gap-1.5" data-testid="search-platform-filter">
+                  <button
+                    type="button"
+                    onClick={() => setSourceFilter('')}
+                    className={`flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[12.5px] transition-colors duration-150 ${
+                      sourceFilter === ''
+                        ? 'border-accent bg-accent-soft text-accent'
+                        : 'border-rule text-ink-2 hover:border-rule-2 hover:text-ink'
+                    }`}
+                  >
+                    Все
+                  </button>
+                  {availablePlatforms.map(({ slug }) => {
+                    const info = getPlatformInfo(slug, customPlatforms)
+                    const active = sourceFilter === slug
+                    return (
+                      <button
+                        key={slug}
+                        type="button"
+                        onClick={() => setSourceFilter(active ? '' : slug)}
+                        className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12.5px] transition-colors duration-150 ${
+                          active
+                            ? 'border-accent bg-accent-soft text-accent'
+                            : 'border-rule text-ink-2 hover:border-rule-2 hover:text-ink'
+                        }`}
+                      >
+                        {info.isCustom ? (
+                          <span
+                            style={platformStyleVars(info) as React.CSSProperties}
+                            className="cbk-src-dot size-1.5 shrink-0 rounded-full"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <span
+                            style={{ backgroundColor: info.colorCss }}
+                            className="size-1.5 shrink-0 rounded-full"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>{info.label}</span>
+                        {active && <X size={12} />}
+                      </button>
+                    )
+                  })}
+                </div>
+              </FilterBlock>
+            )}
+
             <FilterBlock title="Автор">
               <select
                 value={author}
@@ -423,7 +533,7 @@ export function SearchScreen({
               </div>
             </FilterBlock>
 
-            {(scope === 'one' || author || dateFrom || dateTo || filterType) && (
+            {hasSidebarFilter && (
               <button
                 type="button"
                 onClick={resetFilters}

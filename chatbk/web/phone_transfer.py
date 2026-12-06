@@ -16,6 +16,7 @@ Security model:
 from __future__ import annotations
 
 import hmac
+import html
 import ipaddress
 import json
 import math
@@ -543,6 +544,173 @@ def list_lan_addresses() -> list[dict[str, Any]]:
     )
 
 
+def _safe_js_json(obj: Any) -> str:
+    """Serialize obj to JSON safe for embedding inside inline <script>."""
+    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    return (
+        raw.replace("</", "<\\/")
+        .replace("<!--", "<\\!--")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _format_countdown_mmss(seconds: int) -> str:
+    total = max(0, int(seconds))
+    mins, secs = divmod(total, 60)
+    return f"{mins:02d}:{secs:02d}"
+
+
+def _get_computer_hostname() -> str:
+    """Read local computer hostname without triggering DNS/mDNS resolution."""
+    try:
+        raw = socket.gethostname()
+    except OSError:
+        return "Компьютер"
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", "", str(raw or "")).strip()
+    return cleaned or "Компьютер"
+
+
+def render_expired_html(reason: str = "") -> str:
+    """Render standalone offline Porcelain & Graphite HTML page for expired/invalid phone links."""
+    detail_html = ""
+    clean_reason = str(reason or "").strip()
+    if clean_reason:
+        detail_html = f'<p class="expired-detail">{html.escape(clean_reason)}</p>'
+    return (
+        '<!doctype html>\n'
+        '<html lang="ru">\n'
+        '<head>\n'
+        '  <meta charset="utf-8">\n'
+        '  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
+        '  <meta name="color-scheme" content="light dark">\n'
+        '  <title>Чат БК — Ссылка больше не работает</title>\n'
+        '  <style>\n'
+        '    :root {\n'
+        '      color-scheme: light;\n'
+        '      --paper: #f7f7f5;\n'
+        '      --sheet: #ffffff;\n'
+        '      --sheet-2: #f1f1ee;\n'
+        '      --ink: #1b1b1f;\n'
+        '      --ink-2: #4f5057;\n'
+        '      --ink-3: #74757c;\n'
+        '      --rule: #e8e8e4;\n'
+        '      --accent: #7a2e3b;\n'
+        '      --accent-soft: #f5e9eb;\n'
+        '      --font-serif: Georgia, "Times New Roman", "Palatino Linotype", "Book Antiqua", serif;\n'
+        '      --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif;\n'
+        '    }\n'
+        '    @media (prefers-color-scheme: dark) {\n'
+        '      :root:not([data-theme="light"]) {\n'
+        '        color-scheme: dark;\n'
+        '        --paper: #151517;\n'
+        '        --sheet: #1d1d20;\n'
+        '        --sheet-2: #252528;\n'
+        '        --ink: #e9e7e3;\n'
+        '        --ink-2: #b3b1ac;\n'
+        '        --ink-3: #8a8984;\n'
+        '        --rule: #2a2a2e;\n'
+        '        --accent: #e29aa3;\n'
+        '        --accent-soft: #3a2228;\n'
+        '      }\n'
+        '    }\n'
+        '    :root[data-theme="dark"] {\n'
+        '      color-scheme: dark;\n'
+        '      --paper: #151517;\n'
+        '      --sheet: #1d1d20;\n'
+        '      --sheet-2: #252528;\n'
+        '      --ink: #e9e7e3;\n'
+        '      --ink-2: #b3b1ac;\n'
+        '      --ink-3: #8a8984;\n'
+        '      --rule: #2a2a2e;\n'
+        '      --accent: #e29aa3;\n'
+        '      --accent-soft: #3a2228;\n'
+        '    }\n'
+        '    *, *::before, *::after { box-sizing: border-box; }\n'
+        '    html, body {\n'
+        '      margin: 0; padding: 0; min-height: 100%;\n'
+        '      background: var(--paper); color: var(--ink);\n'
+        '      font-family: var(--font-sans); -webkit-font-smoothing: antialiased; line-height: 1.5;\n'
+        '    }\n'
+        '    ::selection { background: var(--accent-soft); color: var(--ink); }\n'
+        '    .page {\n'
+        '      width: 100%; max-width: 480px; min-height: 100vh; min-height: 100dvh;\n'
+        '      margin: 0 auto; padding: max(26px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));\n'
+        '      display: flex; flex-direction: column;\n'
+        '    }\n'
+        '    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }\n'
+        '    .brand-wordmark {\n'
+        '      font-family: var(--font-serif); font-size: 20px; font-weight: 500;\n'
+        '      letter-spacing: -0.01em; color: var(--ink);\n'
+        '    }\n'
+        '    .theme-btn {\n'
+        '      appearance: none; border: 1px solid transparent; background: transparent;\n'
+        '      color: var(--ink-2); width: 36px; height: 36px; border-radius: 999px;\n'
+        '      display: inline-flex; align-items: center; justify-content: center;\n'
+        '      cursor: pointer; padding: 0;\n'
+        '    }\n'
+        '    .theme-btn:hover { background: var(--sheet-2); color: var(--ink); }\n'
+        '    .icon-sun { display: none; }\n'
+        '    .icon-moon { display: block; }\n'
+        '    :root[data-theme="dark"] .icon-sun { display: block; }\n'
+        '    :root[data-theme="dark"] .icon-moon { display: none; }\n'
+        '    @media (prefers-color-scheme: dark) {\n'
+        '      :root:not([data-theme="light"]) .icon-sun { display: block; }\n'
+        '      :root:not([data-theme="light"]) .icon-moon { display: none; }\n'
+        '    }\n'
+        '    .expired-box { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 40px 0; }\n'
+        '    .expired-title {\n'
+        '      margin: 0; font-family: var(--font-serif); font-size: 28px; line-height: 1.2;\n'
+        '      font-weight: 500; letter-spacing: -0.015em; color: var(--ink);\n'
+        '    }\n'
+        '    .expired-text { margin: 12px 0 0; font-size: 15px; line-height: 1.6; color: var(--ink-2); }\n'
+        '    .expired-detail {\n'
+        '      margin: 14px 0 0; padding: 10px 13px; border-radius: 10px;\n'
+        '      background: var(--sheet); border: 1px solid var(--rule); font-size: 13px; color: var(--ink-3);\n'
+        '    }\n'
+        '    .privacy-foot {\n'
+        '      margin: 0; padding-top: 20px; border-top: 1px solid var(--rule);\n'
+        '      font-size: 12.5px; line-height: 1.5; color: var(--ink-3);\n'
+        '    }\n'
+        '  </style>\n'
+        '</head>\n'
+        '<body>\n'
+        '  <main class="page">\n'
+        '    <header class="topbar">\n'
+        '      <span class="brand-wordmark">Чат БК</span>\n'
+        '      <button type="button" class="theme-btn" id="themeToggle" title="Сменить тему" aria-label="Сменить тему">\n'
+        '        <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>\n'
+        '        <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>\n'
+        '      </button>\n'
+        '    </header>\n'
+        '    <section class="expired-box" role="status">\n'
+        '      <h1 class="expired-title">Ссылка больше не работает</h1>\n'
+        '      <p class="expired-text">Приём на компьютере выключен или прошло 15 минут. Нажмите «Включить приём» в Чат БК и отсканируйте новый QR-код.</p>\n'
+        f'      {detail_html}\n'
+        '    </section>\n'
+        '    <p class="privacy-foot">С этой страницы нельзя открыть ваш архив — передача работает только пока открыта активная сессия на компьютере.</p>\n'
+        '  </main>\n'
+        '  <script>\n'
+        '    (function () {\n'
+        '      try {\n'
+        '        var saved = window.localStorage && localStorage.getItem("chatbk_phone_theme");\n'
+        '        if (saved === "dark" || saved === "light") document.documentElement.setAttribute("data-theme", saved);\n'
+        '      } catch (_) {}\n'
+        '      var btn = document.getElementById("themeToggle");\n'
+        '      if (btn) btn.addEventListener("click", function () {\n'
+        '        var root = document.documentElement;\n'
+        '        var cur = root.getAttribute("data-theme");\n'
+        '        var next = cur === "dark" ? "light" : cur === "light" ? "dark" : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "light" : "dark");\n'
+        '        root.setAttribute("data-theme", next);\n'
+        '        try { if (window.localStorage) localStorage.setItem("chatbk_phone_theme", next); } catch (_) {}\n'
+        '      });\n'
+        '    })();\n'
+        '  </script>\n'
+        '</body>\n'
+        '</html>\n'
+    )
+
+
 @dataclass
 class _UploadRecord:
     upload_id: str
@@ -710,6 +878,10 @@ class _PhoneRequestHandler(BaseHTTPRequestHandler):
                 {"error": "Внутренняя ошибка сервера передачи."},
             )
 
+    def _wants_html(self) -> bool:
+        accept = str(self.headers.get("Accept") or "").lower()
+        return "text/html" in accept
+
     def _handle_request(self, method: str) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         raw_path = parsed.path
@@ -724,11 +896,33 @@ class _PhoneRequestHandler(BaseHTTPRequestHandler):
         parts = raw_path.split("/")
         # parts[0] == "", parts[1] == "phone", parts[2] == "<token>", parts[3:] == subpath
         if len(parts) < 3 or not parts[2]:
+            if method in ("GET", "HEAD") and self._wants_html():
+                html_bytes = self.manager.render_expired_html().encode("utf-8")
+                self._send_bytes(
+                    HTTPStatus.FORBIDDEN,
+                    html_bytes,
+                    "text/html; charset=utf-8",
+                    extra_headers={"Content-Security-Policy": PHONE_CSP},
+                    head_only=head_only,
+                )
+                return
             self._send_json(HTTPStatus.FORBIDDEN, {"error": "Доступ запрещён."}, head_only=head_only)
             return
 
         provided_token = parts[2]
+        sub_parts = parts[3:]
+        is_page_path = (not sub_parts) or (len(sub_parts) == 1 and not sub_parts[0])
         if not self.manager._verify_token(provided_token):
+            if method in ("GET", "HEAD") and is_page_path and self._wants_html():
+                html_bytes = self.manager.render_expired_html().encode("utf-8")
+                self._send_bytes(
+                    HTTPStatus.FORBIDDEN,
+                    html_bytes,
+                    "text/html; charset=utf-8",
+                    extra_headers={"Content-Security-Policy": PHONE_CSP},
+                    head_only=head_only,
+                )
+                return
             self._send_json(
                 HTTPStatus.FORBIDDEN,
                 {"error": "Ссылка недействительна или время приёма истекло."},
@@ -736,7 +930,6 @@ class _PhoneRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        sub_parts = parts[3:]
         sub_path = "/" + "/".join(sub_parts) if sub_parts else "/"
         if sub_path != "/" and sub_path.endswith("/"):
             sub_path = sub_path.rstrip("/")
@@ -919,18 +1112,69 @@ class PhoneTransferManager:
             active_token.encode("utf-8"),
         )
 
-    def _render_phone_page(self, token: str) -> bytes:
+    def _build_phone_page_context(self, token: str) -> dict[str, Any]:
+        with self._lock:
+            active = self._active
+            selected_ip = self._selected_ip or ""
+            expires_in = (
+                max(0, int(math.ceil(self._expires_at - time.monotonic())))
+                if active and self._expires_at > 0
+                else 0
+            )
+            ttl_seconds = self._ttl_seconds
+            cached_ifaces = [dict(item) for item in self._interfaces_cache]
+
+        host = _get_computer_hostname()
+        iface_name = ""
+        if selected_ip:
+            for item in cached_ifaces:
+                if item.get("ip") == selected_ip:
+                    iface_name = str(item.get("interface") or "").strip()
+                    break
+
+        if iface_name:
+            network_label = iface_name
+        elif selected_ip and selected_ip != "127.0.0.1":
+            network_label = f"Wi-Fi ({selected_ip})"
+        else:
+            network_label = "Локальный Wi-Fi"
+
+        connection_label = f"{host} · {network_label}"
+        return {
+            "token": token,
+            "host": host,
+            "network": network_label,
+            "ip": selected_ip,
+            "connectionLabel": connection_label,
+            "expiresInSec": expires_in,
+            "ttlSeconds": ttl_seconds,
+        }
+
+    def render_page_html(self, token: str) -> str:
+        """Render the mobile upload HTML page with host, network label, and live TTL context."""
         tpl_path = self._templates_dir / "phone.html"
         if not tpl_path.is_file():
-            fallback = (
+            return (
                 "<!doctype html><html lang='ru'><head><meta charset='utf-8'>"
                 "<title>Чат БК — Загрузка с телефона</title></head>"
                 "<body><h1>Шаблон phone.html не найден.</h1></body></html>"
             )
-            return fallback.encode("utf-8")
+        ctx = self._build_phone_page_context(token)
+        config_json = _safe_js_json(ctx)
         html_text = tpl_path.read_text(encoding="utf-8")
         html_text = html_text.replace("{{TOKEN}}", token)
-        return html_text.encode("utf-8")
+        html_text = html_text.replace("/*{{PHONE_CONFIG_JSON}}*/ null", config_json)
+        html_text = html_text.replace("{{PHONE_CONFIG_JSON}}", config_json)
+        html_text = html_text.replace("{{HOST_LABEL}}", html.escape(ctx["connectionLabel"]))
+        html_text = html_text.replace("{{EXPIRES_MMSS}}", _format_countdown_mmss(ctx["expiresInSec"]))
+        return html_text
+
+    def render_expired_html(self, reason: str = "") -> str:
+        """Render Porcelain & Graphite expired/invalid link page for mobile browsers."""
+        return render_expired_html(reason=reason)
+
+    def _render_phone_page(self, token: str) -> bytes:
+        return self.render_page_html(token).encode("utf-8")
 
     def _rebuild_url_and_qr_locked(self) -> None:
         if self._active and self._selected_ip and self._port and self._token:
@@ -1118,6 +1362,7 @@ class PhoneTransferManager:
                 "url": self._url if active else None,
                 "ip": self._selected_ip if active else None,
                 "port": self._port if active else None,
+                "hostname": _get_computer_hostname(),
                 "qr_svg": self._qr_svg if active else None,
                 "interfaces": interfaces,
                 "expires_in_sec": expires_in,

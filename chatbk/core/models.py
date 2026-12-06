@@ -9,10 +9,20 @@ from typing import Any, BinaryIO, Callable, Iterator
 
 
 class Source(str, Enum):
-    """Supported messenger export sources."""
+    """Built-in messenger and social network export sources."""
 
     WHATSAPP = "whatsapp"
     TELEGRAM = "telegram"
+    VK = "vk"
+    DISCORD = "discord"
+    INSTAGRAM = "instagram"
+    FACEBOOK = "facebook"
+    VIBER = "viber"
+    SIGNAL = "signal"
+    TWITTER = "twitter"
+    SLACK = "slack"
+    OK = "ok"
+    GENERIC = "generic"
 
     def __str__(self) -> str:
         return self.value
@@ -149,9 +159,17 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def _coerce_source(source: str | Source) -> str:
+    if isinstance(source, Source):
+        return source.value
+    from chatbk.core.platforms import normalize_platform_slug
+
+    return normalize_platform_slug(str(source))
+
+
 @dataclass(slots=True)
 class Message:
-    """Unified chat message normalized across messenger sources."""
+    """Unified chat message normalized across messenger and social network sources."""
 
     source: str
     chat_id: str
@@ -171,8 +189,7 @@ class Message:
     extra: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if isinstance(self.source, Source):
-            self.source = self.source.value
+        self.source = _coerce_source(self.source)
         if not isinstance(self.type, MessageType):
             self.type = MessageType(self.type)
         self.timestamp_utc = _ensure_utc(self.timestamp_utc)
@@ -182,17 +199,17 @@ class Message:
 
 @dataclass(slots=True)
 class ChatInfo:
-    """Metadata describing a parsed chat."""
+    """Metadata describing a parsed or synced chat."""
 
     source: str
     external_id: str
     title: str
     chat_type: str = "personal"
     participants: list[str] = field(default_factory=list)
+    meta: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if isinstance(self.source, Source):
-            self.source = self.source.value
+        self.source = _coerce_source(self.source)
 
 
 @dataclass(slots=True)

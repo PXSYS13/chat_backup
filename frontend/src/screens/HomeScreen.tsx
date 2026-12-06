@@ -1,7 +1,14 @@
-import React, { useEffect, useState } from 'react'
-import { ArrowRight, Bookmark, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
-import { api } from '../api'
-import type { ChatSummary, HomeOverview, Section } from '../types'
+import React, { useEffect, useMemo, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowRight,
+  Bookmark,
+  ChevronLeft,
+  ChevronRight,
+  Plug,
+  RefreshCw,
+} from 'lucide-react'
+import type { ChatSummary, HomeOverview, PlatformCountItem, PlatformMeta, Section } from '../types'
 import {
   formatChatsCount,
   formatIsoDateTime,
@@ -12,12 +19,14 @@ import {
   initialsForTitle,
   pluralRu,
 } from '../utils'
+import { getPlatformSourcesFromChat, normalizePlatformSlug } from '../platforms'
 import { Avatar, Button, EmptyArchive, SourceMark } from '../components/Parts'
 
 export function HomeScreen({
   home,
   chats,
   loading,
+  customPlatforms,
   onNavigate,
   onOpenChat,
   onOpenMessage,
@@ -28,6 +37,7 @@ export function HomeScreen({
   home: HomeOverview | null
   chats: ChatSummary[]
   loading: boolean
+  customPlatforms?: PlatformMeta[]
   onNavigate: (s: Section) => void
   onOpenChat: (targetId: string) => void
   onOpenMessage: (targetId: string, msgId: number) => void
@@ -46,16 +56,62 @@ export function HomeScreen({
     setIdx(0)
   }, [memories.length])
 
+  const platformBreakdown = useMemo<PlatformCountItem[]>(() => {
+    const raw = home?.platform_counts
+    if (Array.isArray(raw) && raw.length > 0) {
+      return raw
+        .filter((item) => item && item.source && (item.chats > 0 || item.messages > 0))
+        .sort((a, b) => (b.messages || b.chats) - (a.messages || a.chats))
+    }
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const entries = Object.entries(raw)
+        .filter(([, count]) => Number(count) > 0)
+        .map(([source, count]) => ({
+          source: normalizePlatformSlug(source),
+          chats: Number(count),
+          messages: 0,
+        }))
+      if (entries.length > 0) {
+        return entries.sort((a, b) => b.chats - a.chats)
+      }
+    }
+    // Derive from loaded chats if backend didn't provide platform_counts
+    const map = new Map<string, PlatformCountItem>()
+    for (const c of chats) {
+      for (const s of getPlatformSourcesFromChat(c)) {
+        const cur = map.get(s)
+        if (cur) {
+          cur.chats += 1
+          cur.messages += Number(c.message_count || 0)
+        } else {
+          map.set(s, { source: s, chats: 1, messages: Number(c.message_count || 0) })
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.messages - a.messages || b.chats - a.chats)
+  }, [home?.platform_counts, chats])
+
   // Пустой архив: главной нечего показать — встречаем экраном первого импорта.
   if (!loading && chats.length === 0 && (!home || home.summary.messages_count === 0)) {
     return <EmptyArchive onNavigate={onNavigate} onOpenGuide={onOpenGuide} />
   }
 
-  const staleList = home?.stale_whatsapp || []
+  const staleList =
+    home?.stale_chats && home.stale_chats.length > 0
+      ? home.stale_chats
+      : (home?.stale_whatsapp || []).map((s) => ({ ...s, source: s.source || 'whatsapp' }))
   const topStale = staleList[0] || null
+  const topStaleSource = topStale ? normalizePlatformSlug(topStale.source || 'whatsapp') : 'whatsapp'
+
   const recentChats = (home?.recent_chats && home.recent_chats.length > 0 ? home.recent_chats : chats).slice(0, 4)
   const otherYears = home?.other_years || []
   const summary = home?.summary
+  const syncSummary = home?.sync_summary ?? null
+
+  const activeConnections = syncSummary?.active_connections ?? syncSummary?.enabled_connections ?? 0
+  const activeRuns = syncSummary?.active_runs ?? 0
+  const errorConnections = syncSummary?.error_connections ?? 0
+  const syncPaused = Boolean(syncSummary?.paused)
 
   async function handleMemoryFav() {
     if (!activeMemory || favPending) return
@@ -140,7 +196,7 @@ export function HomeScreen({
                       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-3">
                         <span className="font-medium text-ink-2">{activeMemory.author || 'Участник'}</span>
                         <span>{activeMemory.date_label}</span>
-                        <SourceMark source={activeMemory.source} />
+                        <SourceMark source={activeMemory.source} customPlatforms={customPlatforms} />
                       </div>
                     </figcaption>
                   </figure>
@@ -152,7 +208,7 @@ export function HomeScreen({
                     <figcaption className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-rule pt-4 text-[13px] text-ink-3">
                       <span className="font-medium text-ink-2">{activeMemory.author || 'Участник'}</span>
                       <span>{activeMemory.date_label}</span>
-                      <SourceMark source={activeMemory.source} />
+                      <SourceMark source={activeMemory.source} customPlatforms={customPlatforms} />
                     </figcaption>
                   </figure>
                 )}
@@ -185,7 +241,7 @@ export function HomeScreen({
                   {loading ? 'Загружаем воспоминания…' : 'Пока недостаточно сообщений для карточки дня'}
                 </p>
                 <p className="mt-2 text-[13.5px] text-ink-2">
-                  Откройте любую переписку или загрузите ещё экспорты из WhatsApp и Telegram.
+                  Откройте любую переписку или загрузите ещё экспорты из мессенджеров и соцсетей.
                 </p>
                 <Button variant="line" size="sm" className="mt-4" onClick={() => onNavigate('archive')}>
                   Перейти к перепискам <ArrowRight size={14} />
@@ -219,25 +275,137 @@ export function HomeScreen({
           </section>
 
           {/* Правая колонка */}
-          <aside className="space-y-10">
+          <aside className="space-y-8">
+            {/* Сбой автобэкапа или устаревший экспорт */}
+            {errorConnections > 0 && (
+              <section className="rounded-xl border border-accent/30 bg-accent-soft p-5">
+                <div className="flex items-center gap-2 text-[13px] font-medium text-accent">
+                  <AlertTriangle size={14} strokeWidth={2} />
+                  Ошибка автобэкапа
+                </div>
+                <p className="mt-2 font-serif text-[18px] leading-snug">
+                  {errorConnections}{' '}
+                  {pluralRu(errorConnections, 'подключение требует', 'подключения требуют', 'подключений требуют')}{' '}
+                  внимания
+                </p>
+                <p className="mt-1.5 text-[13px] leading-relaxed text-ink-2">
+                  Последняя синхронизация завершилась с ошибкой — проверьте токен, путь к папке или журнал.
+                </p>
+                <Button size="sm" className="mt-4" onClick={() => onNavigate('connections')}>
+                  Открыть подключения
+                </Button>
+              </section>
+            )}
+
             {topStale && (
               <section className="rounded-xl bg-accent-soft p-5">
-                <div className="flex items-center gap-2 text-[13px] font-medium text-accent">
-                  <RefreshCw size={14} strokeWidth={2} />
-                  Пора обновить
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[13px] font-medium text-accent">
+                    <RefreshCw size={14} strokeWidth={2} />
+                    Пора обновить
+                  </div>
+                  <SourceMark source={topStaleSource} customPlatforms={customPlatforms} variant="pill" />
                 </div>
                 <p className="mt-2 font-serif text-[18px] leading-snug">
                   «{topStale.title}» не обновлялась {topStale.label}
                 </p>
                 <p className="mt-2 text-[13px] leading-relaxed text-ink-2">
-                  WhatsApp отдаёт только около 10 000 последних сообщений. Сделайте свежий экспорт, пока старые не
-                  выпали — дубли пропустятся сами.
+                  {topStaleSource === 'whatsapp'
+                    ? 'WhatsApp отдаёт только около 10 000 последних сообщений. Сделайте свежий экспорт, пока старые не выпали — дубли пропустятся сами.'
+                    : 'Загрузите свежий экспорт или подключите автоматическое обновление — дубликаты пропустятся сами.'}
                 </p>
-                <Button size="sm" className="mt-4" onClick={() => onNavigate('phone')}>
-                  Передать с телефона
-                </Button>
+                {staleList.length > 1 && (
+                  <p className="mt-1.5 text-[12px] text-ink-3">
+                    И ещё {staleList.length - 1}{' '}
+                    {pluralRu(staleList.length - 1, 'переписка', 'переписки', 'переписок')} давно без обновлений
+                  </p>
+                )}
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {topStaleSource === 'whatsapp' ? (
+                    <Button size="sm" onClick={() => onNavigate('phone')}>
+                      Передать с телефона
+                    </Button>
+                  ) : (
+                    <>
+                      <Button size="sm" onClick={() => onNavigate('import')}>
+                        Импортировать
+                      </Button>
+                      <Button variant="line" size="sm" onClick={() => onNavigate('connections')}>
+                        Автобэкап
+                      </Button>
+                    </>
+                  )}
+                </div>
               </section>
             )}
+
+            {/* Подключения и автобэкап */}
+            <section
+              data-testid="home-sync-card"
+              className="rounded-xl border border-rule bg-sheet p-5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="flex items-center gap-2 font-serif text-[17px] font-medium">
+                  <Plug size={15} strokeWidth={1.8} className="text-accent" />
+                  Подключения и автобэкап
+                </h2>
+                <span
+                  aria-hidden="true"
+                  className={`size-2 shrink-0 rounded-full ${
+                    activeRuns > 0
+                      ? 'cbk-pulse-dot bg-accent'
+                      : errorConnections > 0
+                        ? 'bg-accent'
+                        : activeConnections > 0 && !syncPaused
+                          ? 'bg-ok'
+                          : 'bg-rule-2'
+                  }`}
+                />
+              </div>
+
+              {activeConnections > 0 ? (
+                <div className="mt-2.5 space-y-1 text-[13px] leading-relaxed text-ink-2">
+                  <p>
+                    {activeRuns > 0 ? (
+                      <span className="font-medium text-accent">Идёт синхронизация ({activeRuns})…</span>
+                    ) : syncPaused ? (
+                      <span>
+                        Расписание на паузе · {activeConnections}{' '}
+                        {pluralRu(activeConnections, 'подключение', 'подключения', 'подключений')}
+                      </span>
+                    ) : (
+                      <span>
+                        Активно {activeConnections}{' '}
+                        {pluralRu(activeConnections, 'подключение', 'подключения', 'подключений')}
+                      </span>
+                    )}
+                  </p>
+                  {syncSummary?.last_sync_at && (
+                    <p className="text-[12px] text-ink-3">
+                      Последняя проверка: {formatIsoDateTime(syncSummary.last_sync_at)}
+                    </p>
+                  )}
+                  {syncSummary?.next_run_at && !syncPaused && (
+                    <p className="text-[12px] text-ink-3">
+                      Следующий запуск: {formatIsoDateTime(syncSummary.next_run_at)}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="mt-2 text-[13px] leading-relaxed text-ink-2">
+                  Настройте наблюдение за папкой, автосинк аккаунтов или резервную копию базы на внешний диск.
+                </p>
+              )}
+
+              <Button
+                variant="line"
+                size="sm"
+                className="mt-4"
+                onClick={() => onNavigate('connections')}
+              >
+                Настроить
+              </Button>
+            </section>
 
             {recentChats.length > 0 && (
               <section>
@@ -252,11 +420,21 @@ export function HomeScreen({
                       >
                         <Avatar initials={initialsForTitle(c.title)} size={34} tone={i} />
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-[14px] font-medium">{c.title}</div>
-                          <div className="truncate text-[12.5px] text-ink-3">
-                            {c.last_timestamp_utc
-                              ? `${formatShortDate(c.last_timestamp_utc)} · ${formatMessagesCount(c.message_count)}`
-                              : formatMessagesCount(c.message_count)}
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[14px] font-medium">{c.title}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5 truncate text-[12.5px] text-ink-3">
+                            <span className="truncate">
+                              {c.last_timestamp_utc
+                                ? `${formatShortDate(c.last_timestamp_utc)} · ${formatMessagesCount(c.message_count)}`
+                                : formatMessagesCount(c.message_count)}
+                            </span>
+                            <SourceMark
+                              sources={c.sources}
+                              customPlatforms={customPlatforms}
+                              compact
+                              className="shrink-0 opacity-85"
+                            />
                           </div>
                         </div>
                       </button>
@@ -277,10 +455,29 @@ export function HomeScreen({
                 {firstDateLabel ? ` — с ${firstDateLabel}` : ''}.
                 {lastImportLabel ? ` Последний импорт: ${lastImportLabel}.` : ''}
               </p>
+
+              {platformBreakdown.length > 1 && (
+                <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Источники в архиве">
+                  {platformBreakdown.map((item) => (
+                    <span
+                      key={item.source}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-rule bg-sheet px-2.5 py-0.5 text-[11.5px]"
+                    >
+                      <SourceMark
+                        source={item.source}
+                        customPlatforms={customPlatforms}
+                        showDot
+                      />
+                      <span className="text-ink-3">{formatNumber(item.chats)}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={() => onNavigate('import')}
-                className="mt-2 cursor-pointer text-[13.5px] text-accent underline-offset-4 hover:underline"
+                className="mt-3 cursor-pointer text-[13.5px] text-accent underline-offset-4 hover:underline"
               >
                 Импортировать ещё
               </button>

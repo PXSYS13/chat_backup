@@ -6,6 +6,7 @@ from collections import deque
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import hashlib
+from html.parser import HTMLParser
 import io
 import json
 import mimetypes
@@ -1859,20 +1860,771 @@ def _peek_top_level_keys(sample: bytes) -> tuple[bool, set[str]]:
     return True, keys
 
 
+_NON_TG_JSON_KEYS: frozenset[str] = frozenset({
+    "guild",
+    "channel",
+    "exportedAt",
+    "participants",
+    "thread_path",
+    "is_still_participant",
+    "magic_words",
+    "dmConversation",
+    "peer_id",
+    "conversation_message_id",
+    "dialogs",
+})
+
+_TG_HTML_DATE_RE = re.compile(
+    r"(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2}):(\d{2})(?:\s*UTC([+-]\d{2}:\d{2}))?"
+)
+_TG_HTML_ISO_RE = re.compile(
+    r"(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?(?:Z|([+-]\d{2}:?\d{2}))?"
+)
+_TG_HTML_PAGE_NUM_RE = re.compile(r"^messages(\d*)\.html?$", re.IGNORECASE)
+_TG_HTML_MSG_ID_RE = re.compile(r"^message(-?\d+)$")
+_TG_HTML_REPLY_HREF_RE = re.compile(r"#go_to_message(\d+)")
+_TG_HTML_DATE_DIVIDER_RE = re.compile(
+    r"^\d{1,2}\s+[A-Za-zА-Яа-яЁё]+\s+\d{4}$"
+)
+
+
 def _looks_like_telegram_json(sample: bytes) -> bool:
     """Return True if leading bytes look like a Telegram Desktop JSON export."""
     is_obj, keys = _peek_top_level_keys(sample)
     if not is_obj or not keys:
         return False
-    if "chats" in keys or "left_chats" in keys or "personal_information" in keys:
+    if keys & _NON_TG_JSON_KEYS:
+        return False
+
+    if "left_chats" in keys or "personal_information" in keys:
         return True
-    if "messages" in keys and (keys & {"name", "type", "id"}):
+    if "about" in keys and (keys & {"contacts", "frequent_contacts", "profile_pictures", "stories", "chats"}):
         return True
+
+    text_sample = sample.decode("utf-8", errors="ignore")
+    if "chats" in keys:
+        if '"list"' in text_sample or '"type"' in text_sample:
+            return True
+        return False
+
     if "messages" in keys:
+        has_tg_msg_marker = any(
+            marker in text_sample
+            for marker in (
+                '"date_unixtime"',
+                '"from_id"',
+                '"text_entities"',
+                '"type": "message"',
+                '"type":"message"',
+                '"type": "service"',
+                '"type":"service"',
+            )
+        )
+        has_tg_chat_type = any(f'"{ct}"' in text_sample for ct in _CHAT_TYPE_MAP)
+        if keys & {"name", "type", "id"}:
+            if has_tg_chat_type or has_tg_msg_marker:
+                return True
+            if '"messages": []' in text_sample or '"messages":[]' in text_sample:
+                return True
+            return False
+        return has_tg_msg_marker
+
+    return False
+
+
+def _looks_like_telegram_html(sample: bytes) -> bool:
+    """Return True ONLY for genuine Telegram Desktop HTML exports (not stub HTML files)."""
+    text = sample.decode("utf-8", errors="ignore")
+    if 'class="history"' in text and 'class="message' in text:
         return True
-    if "about" in keys and (keys & {"contacts", "frequent_contacts", "profile_pictures", "stories"}):
+    if 'class="page_wrap"' in text and 'class="message ' in text:
+        return True
+    if 'class="message default' in text and ('class="from_name"' in text or 'class="pull_right date' in text):
         return True
     return False
+
+
+def _html_page_sort_key(filename: str) -> tuple[int, str]:
+    m = _TG_HTML_PAGE_NUM_RE.match(filename)
+    if not m:
+        return (10**9, filename.lower())
+    num = int(m.group(1)) if m.group(1) else 1
+    return (num, filename.lower())
+
+
+def _find_tg_html_groups_in_dir(directory: Path) -> list[tuple[Path, list[Path]]]:
+    """Locate genuine Telegram Desktop HTML export chat page groups in a directory."""
+    groups: list[tuple[Path, list[Path]]] = []
+
+    def _collect_in_folder(folder: Path) -> list[Path]:
+        pages: list[Path] = []
+        try:
+            for child in folder.iterdir():
+                if child.is_file() and _TG_HTML_PAGE_NUM_RE.match(child.name):
+                    pages.append(child)
+        except OSError:
+            return []
+        pages.sort(key=lambda p: _html_page_sort_key(p.name))
+        if not pages:
+            return []
+        try:
+            with open(_safe_fs_path(pages[0]), "rb") as fp:
+                if not _looks_like_telegram_html(fp.read(65536)):
+                    return []
+        except OSError:
+            return []
+        return pages
+
+    # 1. Direct folder
+    direct_pages = _collect_in_folder(directory)
+    if direct_pages:
+        return [(directory, direct_pages)]
+
+    # 2. Full-account HTML export: chats/chat_*/messages.html or <wrapper>/chats/chat_*/messages.html
+    search_roots = [directory]
+    try:
+        for child in sorted(directory.iterdir()):
+            if child.is_dir() and child.name != "__MACOSX":
+                search_roots.append(child)
+    except OSError:
+        pass
+
+    for root in search_roots:
+        sub_pages = _collect_in_folder(root)
+        if sub_pages and root != directory:
+            groups.append((root, sub_pages))
+        chats_dir = root / "chats"
+        if _safe_fs_path(chats_dir).is_dir():
+            try:
+                for cdir in sorted(chats_dir.iterdir()):
+                    if cdir.is_dir():
+                        cpages = _collect_in_folder(cdir)
+                        if cpages:
+                            groups.append((cdir, cpages))
+            except OSError:
+                pass
+        if groups:
+            break
+
+    return groups
+
+
+def _find_tg_html_groups_in_zip(zf: zipfile.ZipFile) -> list[tuple[str, list[zipfile.ZipInfo]]]:
+    """Locate genuine Telegram Desktop HTML chat page groups inside a ZipFile."""
+    by_parent: dict[str, list[tuple[str, zipfile.ZipInfo]]] = {}
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        variants = _decode_zip_name_variants(info)
+        posix = variants[0].replace("\\", "/").lstrip("/")
+        parts = PurePosixPath(posix).parts
+        if not parts or parts[0] == "__MACOSX":
+            continue
+        fname = parts[-1]
+        if _TG_HTML_PAGE_NUM_RE.match(fname):
+            parent = "/".join(parts[:-1])
+            by_parent.setdefault(parent, []).append((fname, info))
+
+    groups: list[tuple[str, list[zipfile.ZipInfo]]] = []
+    for parent in sorted(by_parent.keys()):
+        items = sorted(by_parent[parent], key=lambda pair: _html_page_sort_key(pair[0]))
+        first_info = items[0][1]
+        try:
+            with zf.open(first_info, "r") as fp:
+                if not _looks_like_telegram_html(fp.read(65536)):
+                    continue
+        except (OSError, KeyError, zipfile.BadZipFile):
+            continue
+        groups.append((parent, [info for _, info in items]))
+    return groups
+
+
+def _parse_tg_html_datetime(raw: str) -> tuple[datetime | None, str | None]:
+    text = (raw or "").strip()
+    if not text:
+        return None, None
+    m = _TG_HTML_DATE_RE.search(text)
+    if m:
+        day, mon, year, hh, mm, ss, tz_str = m.groups()
+        try:
+            naive = datetime(int(year), int(mon), int(day), int(hh), int(mm), int(ss))
+        except ValueError:
+            return None, None
+        tz_obj = _parse_tz_offset(tz_str) if tz_str else None
+        if tz_obj is not None:
+            return naive.replace(tzinfo=tz_obj).astimezone(timezone.utc), tz_str
+        return naive.replace(tzinfo=timezone.utc), None
+    m2 = _TG_HTML_ISO_RE.search(text)
+    if m2:
+        year, mon, day, hh, mm, ss, tz_str = m2.groups()
+        try:
+            naive = datetime(int(year), int(mon), int(day), int(hh), int(mm), int(ss or "0"))
+        except ValueError:
+            return None, None
+        if tz_str:
+            norm_tz = tz_str if ":" in tz_str else f"{tz_str[:3]}:{tz_str[3:]}"
+            tz_obj = _parse_tz_offset(norm_tz)
+            if tz_obj is not None:
+                return naive.replace(tzinfo=tz_obj).astimezone(timezone.utc), norm_tz
+        return naive.replace(tzinfo=timezone.utc), None
+    return None, None
+
+
+class _TelegramHtmlDocParser(HTMLParser):
+    """Stdlib HTMLParser extracting Telegram Desktop messages.html chats & rich entities."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.chat_title: str = ""
+        self.raw_messages: list[dict[str, Any]] = []
+
+        self._stack: list[tuple[str, set[str]]] = []
+        self._in_page_header = False
+        self._title_depth: int | None = None
+        self._title_parts: list[str] = []
+
+        self._cur_msg: dict[str, Any] | None = None
+        self._msg_depth: int = -1
+
+        self._capture_target: str | None = None
+        self._capture_depth: int = -1
+        self._capture_buf: list[str] = []
+
+        # Rich text entity tracking inside <div class="text">
+        self._in_text = False
+        self._text_depth = -1
+        self._text_parts: list[str] = []
+        self._text_len = 0
+        self._text_entities: list[TextEntity] = []
+        self._entity_stack: list[tuple[int, str, int, dict[str, Any]]] = []
+
+        # Forwarded block state
+        self._fwd_depth: int = -1
+
+        # Reactions
+        self._in_reaction = False
+        self._reaction_depth = -1
+        self._cur_reaction: dict[str, Any] | None = None
+
+        # Poll
+        self._in_poll = False
+        self._poll_depth = -1
+        self._cur_poll: dict[str, Any] | None = None
+
+    def _classes(self, attrs: list[tuple[str, str | None]]) -> tuple[dict[str, str], set[str]]:
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        cls_set = set(attr_map.get("class", "").split())
+        return attr_map, cls_set
+
+    def _append_text(self, s: str) -> None:
+        if not s:
+            return
+        self._text_parts.append(s)
+        self._text_len += len(s)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        attr_map, cls_set = self._classes(attrs)
+        is_void = tag in ("br", "img", "hr", "meta", "link", "input", "source")
+
+        if not is_void:
+            self._stack.append((tag, cls_set))
+        depth = len(self._stack)
+
+        if tag == "div" and "page_header" in cls_set:
+            self._in_page_header = True
+            return
+        if self._in_page_header and not self.chat_title and "text" in cls_set and "bold" in cls_set:
+            self._title_depth = depth
+            self._title_parts = []
+            return
+
+        # Start of a message container
+        if tag == "div" and "message" in cls_set and self._cur_msg is None:
+            msg_id_raw = attr_map.get("id", "")
+            m_id = _TG_HTML_MSG_ID_RE.match(msg_id_raw)
+            parsed_id = m_id.group(1) if m_id else ""
+            is_service = "service" in cls_set
+            is_joined = "joined" in cls_set
+            self._cur_msg = {
+                "id": parsed_id,
+                "is_service": is_service,
+                "is_joined": is_joined,
+                "date_title": "",
+                "from_name": "",
+                "forwarded_from": None,
+                "reply_to": None,
+                "text": "",
+                "entities": [],
+                "media": [],
+                "reactions": [],
+                "edited_title": None,
+                "poll": None,
+                "service_text": "",
+                "call_text": "",
+            }
+            self._msg_depth = depth
+            return
+
+        if self._cur_msg is None:
+            return
+
+        # Inside rich <div class="text">
+        if self._in_text:
+            if tag == "br":
+                self._append_text("\n")
+                return
+            ent_type: str | None = None
+            ent_extra: dict[str, Any] = {}
+            if tag in ("b", "strong"):
+                ent_type = "bold"
+            elif tag in ("i", "em"):
+                ent_type = "italic"
+            elif tag == "u":
+                ent_type = "underline"
+            elif tag in ("s", "del", "strike"):
+                ent_type = "strikethrough"
+            elif tag == "code":
+                ent_type = "code"
+            elif tag == "pre":
+                ent_type = "pre"
+            elif tag == "blockquote":
+                ent_type = "blockquote"
+            elif tag == "span" and "spoiler" in cls_set:
+                ent_type = "spoiler"
+            elif tag == "a":
+                href = attr_map.get("href", "").strip()
+                if href.startswith(("http://", "https://")):
+                    ent_type = "text_link"
+                    ent_extra["href"] = href
+                elif href.startswith("mailto:"):
+                    ent_type = "email"
+            if ent_type and not is_void:
+                self._entity_stack.append((depth, ent_type, self._text_len, ent_extra))
+            return
+
+        # Service message body
+        if self._cur_msg["is_service"] and tag == "div" and "body" in cls_set:
+            self._capture_target = "service_text"
+            self._capture_depth = depth
+            self._capture_buf = []
+            return
+
+        # Forwarded wrapper
+        if tag == "div" and "forwarded" in cls_set and "body" in cls_set:
+            self._fwd_depth = depth
+            return
+
+        # Timestamp element
+        if tag == "div" and "date" in cls_set and "details" in cls_set:
+            title_val = attr_map.get("title", "").strip()
+            if title_val and not self._cur_msg["date_title"] and self._fwd_depth == -1:
+                self._cur_msg["date_title"] = title_val
+            return
+
+        # Edited element
+        if tag == "div" and "edited" in cls_set:
+            self._cur_msg["edited_title"] = attr_map.get("title", "").strip() or "edited"
+            return
+
+        # Author or forwarded-from author
+        if tag == "div" and "from_name" in cls_set:
+            self._capture_target = "forwarded_from" if self._fwd_depth != -1 else "from_name"
+            self._capture_depth = depth
+            self._capture_buf = []
+            return
+
+        # Reply link
+        if tag == "div" and "reply_to" in cls_set:
+            self._capture_target = "reply_to"
+            self._capture_depth = depth
+            return
+        if self._capture_target == "reply_to" and tag == "a":
+            href = attr_map.get("href", "")
+            rm = _TG_HTML_REPLY_HREF_RE.search(href)
+            if rm and not self._cur_msg["reply_to"]:
+                self._cur_msg["reply_to"] = rm.group(1)
+            return
+
+        # Message text container
+        if tag == "div" and "text" in cls_set and not self._in_poll:
+            self._in_text = True
+            self._text_depth = depth
+            self._text_parts = []
+            self._text_len = 0
+            self._text_entities = []
+            self._entity_stack = []
+            return
+
+        # Poll container
+        if tag == "div" and "media_poll" in cls_set:
+            self._in_poll = True
+            self._poll_depth = depth
+            self._cur_poll = {"question": "", "answers": [], "total_voters": 0, "closed": False}
+            return
+        if self._in_poll and self._cur_poll is not None:
+            if "question" in cls_set:
+                self._capture_target = "poll_question"
+                self._capture_depth = depth
+                self._capture_buf = []
+                return
+            if "answer" in cls_set:
+                self._capture_target = "poll_answer"
+                self._capture_depth = depth
+                self._capture_buf = []
+                return
+
+        # Call block inside media_wrap
+        if tag == "div" and "media_call" in cls_set:
+            self._capture_target = "call_text"
+            self._capture_depth = depth
+            self._capture_buf = []
+            return
+
+        # Media links inside message
+        if tag == "a":
+            href = attr_map.get("href", "").strip()
+            if href and not href.startswith(("#", "http://", "https://", "mailto:", "javascript:")):
+                kind = self._classify_html_media_link(cls_set, href)
+                if kind is not None:
+                    self._cur_msg["media"].append({"kind": kind, "href": href})
+            return
+
+        # Reactions
+        if tag == "span" and "reaction" in cls_set and "reactions" not in cls_set:
+            self._in_reaction = True
+            self._reaction_depth = depth
+            self._cur_reaction = {"emoji": "", "count": 1}
+            return
+        if self._in_reaction and self._cur_reaction is not None:
+            if "emoji" in cls_set:
+                self._capture_target = "reaction_emoji"
+                self._capture_depth = depth
+                self._capture_buf = []
+            elif "count" in cls_set:
+                self._capture_target = "reaction_count"
+                self._capture_depth = depth
+                self._capture_buf = []
+
+    @staticmethod
+    def _classify_html_media_link(cls_set: set[str], href: str) -> str | None:
+        if "photo_wrap" in cls_set or "media_photo" in cls_set:
+            return "photo"
+        if "sticker_wrap" in cls_set:
+            return "sticker"
+        if "media_voice_message" in cls_set:
+            return "voice"
+        if "media_video_message" in cls_set:
+            return "round_video"
+        if "video_file_wrap" in cls_set or "animated_wrap" in cls_set or "media_video" in cls_set:
+            return "video"
+        if "media_audio_file" in cls_set:
+            return "audio"
+        if "media_contact" in cls_set:
+            return "contact"
+        if "media_file" in cls_set or "block_link" in cls_set:
+            low = href.lower()
+            if low.startswith("photos/"):
+                return "photo"
+            if low.startswith("voice_messages/"):
+                return "voice"
+            if low.startswith("round_video_messages/"):
+                return "round_video"
+            if low.startswith("video_files/"):
+                return "video"
+            if low.startswith("stickers/"):
+                return "sticker"
+            if low.startswith("contacts/") or low.endswith(".vcf"):
+                return "contact"
+            return "document"
+        return None
+
+    def handle_data(self, data: str) -> None:
+        if self._title_depth is not None:
+            self._title_parts.append(data)
+            return
+        if self._in_text:
+            self._append_text(data)
+            return
+        if self._capture_target is not None and self._capture_target != "reply_to":
+            self._capture_buf.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag in ("br", "img", "hr", "meta", "link", "input", "source"):
+            return
+        if not self._stack:
+            return
+        depth = len(self._stack)
+        _pop_tag, pop_cls = self._stack.pop()
+
+        if self._title_depth is not None and depth == self._title_depth:
+            self.chat_title = "".join(self._title_parts).strip()
+            self._title_depth = None
+            return
+        if self._in_page_header and "page_header" in pop_cls:
+            self._in_page_header = False
+            return
+
+        if self._in_text:
+            while self._entity_stack and self._entity_stack[-1][0] >= depth:
+                _edepth, etype, start_off, eextra = self._entity_stack.pop()
+                seg_len = self._text_len - start_off
+                if seg_len > 0:
+                    self._text_entities.append(
+                        TextEntity(type=etype, offset=start_off, length=seg_len, extra=eextra)
+                    )
+            if depth == self._text_depth and self._cur_msg is not None:
+                raw_joined = "".join(self._text_parts)
+                # Strip leading/trailing whitespace introduced by HTML indentation while adjusting entity offsets
+                lead_ws = len(raw_joined) - len(raw_joined.lstrip())
+                cleaned = raw_joined.strip()
+                adjusted: list[TextEntity] = []
+                for ent in self._text_entities:
+                    new_off = ent.offset - lead_ws
+                    new_end = min(len(cleaned), new_off + ent.length)
+                    new_off = max(0, new_off)
+                    if new_end > new_off:
+                        adjusted.append(
+                            TextEntity(
+                                type=ent.type,
+                                offset=new_off,
+                                length=new_end - new_off,
+                                extra=ent.extra,
+                            )
+                        )
+                if self._cur_msg["text"]:
+                    self._cur_msg["text"] += "\n" + cleaned
+                else:
+                    self._cur_msg["text"] = cleaned
+                    self._cur_msg["entities"] = adjusted
+                self._in_text = False
+                self._text_depth = -1
+            return
+
+        if self._capture_target is not None and depth == self._capture_depth:
+            captured = " ".join("".join(self._capture_buf).split()).strip()
+            target = self._capture_target
+            self._capture_target = None
+            self._capture_depth = -1
+            self._capture_buf = []
+            if self._cur_msg is not None:
+                if target == "service_text":
+                    self._cur_msg["service_text"] = captured
+                elif target == "from_name" and not self._cur_msg["from_name"]:
+                    self._cur_msg["from_name"] = captured
+                elif target == "forwarded_from" and not self._cur_msg["forwarded_from"]:
+                    # Strip trailing timestamp (with or without seconds) placed inside forwarded from_name
+                    self._cur_msg["forwarded_from"] = re.sub(
+                        r"\s+\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}(?::\d{2})?.*$", "", captured
+                    ).strip()
+                elif target == "poll_question" and self._cur_poll is not None:
+                    self._cur_poll["question"] = captured
+                elif target == "poll_answer" and self._cur_poll is not None and captured:
+                    # e.g. "- Option text (3)" or "Option text"
+                    cleaned_ans = captured.lstrip("-• ").strip()
+                    vm = re.search(r"\((\d+)\)\s*$", cleaned_ans)
+                    voters = int(vm.group(1)) if vm else 0
+                    ans_text = cleaned_ans[: vm.start()].strip() if vm else cleaned_ans
+                    self._cur_poll["answers"].append({"text": ans_text, "voters": voters, "chosen": False})
+                    self._cur_poll["total_voters"] += voters
+                elif target == "call_text":
+                    self._cur_msg["call_text"] = captured
+                elif target == "reaction_emoji" and self._cur_reaction is not None:
+                    self._cur_reaction["emoji"] = captured
+                elif target == "reaction_count" and self._cur_reaction is not None:
+                    c_int = _safe_int(captured)
+                    if c_int and c_int > 0:
+                        self._cur_reaction["count"] = c_int
+            return
+
+        if self._in_poll and depth == self._poll_depth:
+            if self._cur_msg is not None and self._cur_poll is not None:
+                self._cur_msg["poll"] = self._cur_poll
+            self._in_poll = False
+            self._poll_depth = -1
+            self._cur_poll = None
+            return
+
+        if self._in_reaction and depth == self._reaction_depth:
+            if self._cur_msg is not None and self._cur_reaction and self._cur_reaction.get("emoji"):
+                self._cur_msg["reactions"].append(self._cur_reaction)
+            self._in_reaction = False
+            self._reaction_depth = -1
+            self._cur_reaction = None
+            return
+
+        if self._fwd_depth != -1 and depth == self._fwd_depth:
+            self._fwd_depth = -1
+            return
+
+        if self._cur_msg is not None and depth == self._msg_depth:
+            self.raw_messages.append(self._cur_msg)
+            self._cur_msg = None
+            self._msg_depth = -1
+
+
+def _stream_telegram_html_chat(
+    pages: list[Callable[[], BinaryIO]],
+    media_source: _MediaSource,
+    fallback_title: str,
+    seed: str,
+    progress_cb: Callable[[int, int | None, str], None] | None,
+) -> ParsedChat:
+    """Parse one or more Telegram Desktop messages*.html files into a ParsedChat."""
+    chat_title = ""
+    raw_items: list[dict[str, Any]] = []
+    for idx, open_fn in enumerate(pages):
+        doc = _TelegramHtmlDocParser()
+        with open_fn() as fp:
+            html_text = fp.read().decode("utf-8", errors="replace")
+        doc.feed(html_text)
+        doc.close()
+        if not chat_title and doc.chat_title:
+            chat_title = doc.chat_title
+        raw_items.extend(doc.raw_messages)
+        if progress_cb is not None:
+            progress_cb(idx + 1, len(pages), f"Чтение Telegram HTML: страница {idx + 1}/{len(pages)}")
+
+    final_title = chat_title or fallback_title or "Telegram чат"
+    digest = hashlib.sha256(f"tg_html:{seed}:{final_title}".encode("utf-8", errors="replace")).hexdigest()[:16]
+    external_id = f"tg_html_{digest}"
+    warnings: list[ParseWarning] = []
+    participants: list[str] = []
+    seen_participants: set[str] = set()
+
+    messages_out: list[Message] = []
+    last_author = ""
+    last_ts = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    last_tz: str | None = None
+
+    for idx, item in enumerate(raw_items):
+        raw_id = item.get("id") or ""
+        if item["is_service"]:
+            svc_text = (item.get("service_text") or "").strip()
+            # Skip pure date-divider banners (negative id like message-1 with date text)
+            if raw_id.startswith("-") and (not svc_text or _TG_HTML_DATE_DIVIDER_RE.match(svc_text)):
+                continue
+            if not svc_text:
+                continue
+            msg_id = raw_id or f"html_svc_{idx}"
+            ts_utc, src_tz = _parse_tg_html_datetime(item.get("date_title", ""))
+            if ts_utc is None:
+                ts_utc, src_tz = last_ts, last_tz
+            else:
+                last_ts, last_tz = ts_utc, src_tz
+            messages_out.append(
+                Message(
+                    source=Source.TELEGRAM.value,
+                    chat_id=external_id,
+                    msg_id=msg_id,
+                    timestamp_utc=ts_utc,
+                    source_tz=src_tz,
+                    author="",
+                    text=svc_text,
+                    type=MessageType.SYSTEM,
+                )
+            )
+            continue
+
+        msg_id = raw_id or f"html_{idx}"
+        ts_utc, src_tz = _parse_tg_html_datetime(item.get("date_title", ""))
+        if ts_utc is None:
+            ts_utc, src_tz = last_ts, last_tz
+            warnings.append(
+                ParseWarning(
+                    code="invalid_timestamp",
+                    message="Не удалось разобрать дату сообщения Telegram HTML.",
+                    context=f"msg_id={msg_id}",
+                )
+            )
+        else:
+            last_ts, last_tz = ts_utc, src_tz
+
+        author = (item.get("from_name") or "").strip()
+        if not author and item.get("is_joined"):
+            author = last_author
+        if author:
+            last_author = author
+            if author not in seen_participants and len(seen_participants) < 200:
+                seen_participants.add(author)
+                participants.append(author)
+
+        edited_dt: datetime | None = None
+        if item.get("edited_title"):
+            ed, _ = _parse_tg_html_datetime(str(item["edited_title"]))
+            edited_dt = ed or ts_utc
+
+        media_items: list[MediaItem] = []
+        seen_hrefs: set[str] = set()
+        for m_entry in item.get("media") or []:
+            href = m_entry["href"]
+            if href in seen_hrefs:
+                continue
+            seen_hrefs.add(href)
+            media_items.append(_resolve_media_item(href, m_entry["kind"], media_source))
+
+        reactions = [
+            Reaction(emoji=str(r["emoji"]), count=int(r.get("count") or 1))
+            for r in (item.get("reactions") or [])
+        ]
+
+        text = item.get("text") or ""
+        entities: list[TextEntity] = list(item.get("entities") or [])
+        extra: dict[str, Any] = {}
+        msg_type = MessageType.TEXT
+
+        if item.get("poll"):
+            msg_type = MessageType.POLL
+            extra["poll"] = item["poll"]
+            if not text:
+                q = item["poll"].get("question") or ""
+                text = f"Опрос: {q}" if q else "Опрос"
+        elif item.get("call_text"):
+            msg_type = MessageType.CALL
+            if not text:
+                text = item["call_text"]
+        elif any(m.kind == "sticker" for m in media_items):
+            msg_type = MessageType.STICKER
+        elif any(m.kind == "contact" for m in media_items):
+            msg_type = MessageType.CONTACT
+        elif media_items:
+            msg_type = MessageType.MEDIA
+
+        messages_out.append(
+            Message(
+                source=Source.TELEGRAM.value,
+                chat_id=external_id,
+                msg_id=msg_id,
+                timestamp_utc=ts_utc,
+                source_tz=src_tz,
+                author=author,
+                text=text,
+                entities=entities,
+                type=msg_type,
+                reply_to=item.get("reply_to"),
+                forwarded_from=item.get("forwarded_from"),
+                media=media_items,
+                edited=edited_dt,
+                reactions=reactions,
+                extra=extra,
+            )
+        )
+
+    chat_type = "group" if len(participants) > 2 else "personal"
+    chat_info = ChatInfo(
+        source=Source.TELEGRAM.value,
+        external_id=external_id,
+        title=final_title,
+        chat_type=chat_type,
+        participants=participants,
+    )
+    return ParsedChat(
+        chat=chat_info,
+        messages=iter(messages_out),
+        media_opener=media_source.open,
+        warnings=warnings,
+    )
 
 
 def _find_result_json_in_dir(directory: Path) -> tuple[Path | None, bool]:
@@ -1956,10 +2708,11 @@ def _prime_chat_iterator(gen: Iterator[ParsedChat]) -> Iterator[ParsedChat]:
 
 
 class TelegramParser(BaseParser):
-    """Streaming parser for Telegram Desktop JSON exports (single chat & full account)."""
+    """Streaming parser for Telegram Desktop JSON & HTML exports (single chat & full account)."""
 
     name = "telegram"
     display_name = "Telegram"
+    priority = 10
 
     def __init__(self, backend: str = "auto", chunk_size: int = 65536) -> None:
         if backend not in ("auto", "ijson", "python"):
@@ -1983,23 +2736,23 @@ class TelegramParser(BaseParser):
 
         if safe_target.is_dir():
             json_path, _ = _find_result_json_in_dir(target)
-            if json_path is None:
-                return False
-            try:
-                with open(_safe_fs_path(json_path), "rb") as fp:
-                    return _looks_like_telegram_json(fp.read(65536))
-            except OSError:
-                return False
+            if json_path is not None:
+                try:
+                    with open(_safe_fs_path(json_path), "rb") as fp:
+                        return _looks_like_telegram_json(fp.read(65536))
+                except OSError:
+                    return False
+            return bool(_find_tg_html_groups_in_dir(target))
 
         suffix = target.suffix.lower()
         if suffix == ".zip":
             try:
                 with zipfile.ZipFile(safe_target, "r") as zf:
                     info, _, _ = _find_result_json_in_zip(zf)
-                    if info is None:
-                        return False
-                    with zf.open(info, "r") as fp:
-                        return _looks_like_telegram_json(fp.read(65536))
+                    if info is not None:
+                        with zf.open(info, "r") as fp:
+                            return _looks_like_telegram_json(fp.read(65536))
+                    return bool(_find_tg_html_groups_in_zip(zf))
             except (OSError, zipfile.BadZipFile):
                 return False
 
@@ -2010,13 +2763,22 @@ class TelegramParser(BaseParser):
             except OSError:
                 return False
 
+        if suffix in (".html", ".htm"):
+            try:
+                with open(safe_target, "rb") as fp:
+                    return _looks_like_telegram_html(fp.read(65536))
+            except OSError:
+                return False
+
         return False
 
     def parse(
         self,
         path: Path,
         progress_cb: Callable[[int, int | None, str], None] | None = None,
+        options: dict[str, Any] | None = None,
     ) -> ParseSession:
+        _ = options  # reserved for future Telegram options
         target = Path(path)
         safe_target = _safe_fs_path(target)
         if not safe_target.exists():
@@ -2036,9 +2798,28 @@ class TelegramParser(BaseParser):
             if safe_target.is_dir():
                 json_path, has_html = _find_result_json_in_dir(target)
                 if json_path is None:
+                    html_groups = _find_tg_html_groups_in_dir(target)
+                    if html_groups:
+                        def _dir_html_iter() -> Iterator[ParsedChat]:
+                            for chat_dir, page_paths in html_groups:
+                                ms = _DirMediaSource(chat_dir)
+                                openers = [
+                                    (lambda p=pp: open(_safe_fs_path(p), "rb"))
+                                    for pp in page_paths
+                                ]
+                                yield _stream_telegram_html_chat(
+                                    openers,
+                                    ms,
+                                    chat_dir.name,
+                                    f"{target.name}/{chat_dir.name}",
+                                    progress_cb,
+                                )
+
+                        return ParseSession(_prime_chat_iterator(_dir_html_iter()), close_cb=stack.close)
+
                     if has_html:
                         raise ExportFormatError(
-                            "Похоже, это HTML-экспорт Telegram (messages.html). "
+                            "Похоже, это HTML-экспорт Telegram (messages.html), но структура сообщений Telegram не распознана. "
                             "Для импорта выберите формат «Машиночитаемый JSON» в Telegram Desktop, "
                             "чтобы получить файл result.json.",
                             source_hint="telegram",
@@ -2046,7 +2827,7 @@ class TelegramParser(BaseParser):
                         )
                     raise ExportFormatError(
                         "В выбранной папке не найден файл result.json из экспорта Telegram Desktop. "
-                        "Экспортируйте чат в формате JSON (не HTML).",
+                        "Экспортируйте чат в формате JSON (или полный HTML-экспорт Telegram Desktop).",
                         source_hint="telegram",
                         guide_key="telegram",
                     )
@@ -2068,10 +2849,27 @@ class TelegramParser(BaseParser):
 
                 info, prefix, has_html = _find_result_json_in_zip(zf)
                 if info is None:
+                    html_groups = _find_tg_html_groups_in_zip(zf)
+                    if html_groups:
+                        def _zip_html_iter() -> Iterator[ParsedChat]:
+                            for parent_prefix, infos in html_groups:
+                                ms = _ZipMediaSource(zf, [parent_prefix, ""])
+                                openers = [(lambda zi=zinfo: zf.open(zi, "r")) for zinfo in infos]
+                                fallback_t = parent_prefix.rsplit("/", 1)[-1] if parent_prefix else target.stem
+                                yield _stream_telegram_html_chat(
+                                    openers,
+                                    ms,
+                                    fallback_t,
+                                    f"{target.name}/{parent_prefix}",
+                                    progress_cb,
+                                )
+
+                        return ParseSession(_prime_chat_iterator(_zip_html_iter()), close_cb=stack.close)
+
                     if has_html:
                         raise ExportFormatError(
-                            "Внутри архива найден HTML-экспорт Telegram (messages.html). "
-                            "Для импорта нужен формат «Машиночитаемый JSON» (файл result.json).",
+                            "Внутри архива найден HTML-файл (messages.html), но структура экспорта Telegram не распознана. "
+                            "Для импорта используйте формат «Машиночитаемый JSON» (файл result.json).",
                             source_hint="telegram",
                             guide_key="telegram",
                         )
@@ -2084,7 +2882,31 @@ class TelegramParser(BaseParser):
                 raw_stream = stack.enter_context(zf.open(info, "r"))
                 media_source = _ZipMediaSource(zf, prefix)
 
-            elif target.suffix.lower() == ".html":
+            elif target.suffix.lower() in (".html", ".htm"):
+                with open(safe_target, "rb") as fp:
+                    is_real_tg_html = _looks_like_telegram_html(fp.read(65536))
+                if is_real_tg_html:
+                    ms = _DirMediaSource(target.parent)
+                    # Include sibling messages2.html, messages3.html when selecting messages.html
+                    sibling_pages = [target]
+                    if _TG_HTML_PAGE_NUM_RE.match(target.name) and target.name.lower() in ("messages.html", "messages.htm"):
+                        sibs = [
+                            p for p in target.parent.iterdir()
+                            if p.is_file() and _TG_HTML_PAGE_NUM_RE.match(p.name)
+                        ]
+                        sibs.sort(key=lambda p: _html_page_sort_key(p.name))
+                        if sibs:
+                            sibling_pages = sibs
+                    openers = [(lambda p=pp: open(_safe_fs_path(p), "rb")) for pp in sibling_pages]
+                    pc = _stream_telegram_html_chat(
+                        openers,
+                        ms,
+                        target.parent.name or target.stem,
+                        str(target.name),
+                        progress_cb,
+                    )
+                    return ParseSession(iter([pc]), close_cb=stack.close)
+
                 raise ExportFormatError(
                     "Выбран HTML-файл вместо JSON-экспорта Telegram. "
                     "В Telegram Desktop выберите формат «Машиночитаемый JSON» (файл result.json).",
@@ -2096,7 +2918,7 @@ class TelegramParser(BaseParser):
                 if target.suffix.lower() != ".json":
                     raise ExportFormatError(
                         f"Неподдерживаемый файл для экспорта Telegram: {target.name}. "
-                        "Укажите файл result.json, папку экспорта или ZIP-архив.",
+                        "Укажите файл result.json, messages.html, папку экспорта или ZIP-архив.",
                         source_hint="telegram",
                         guide_key="telegram",
                     )
