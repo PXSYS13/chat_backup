@@ -10,7 +10,7 @@
 <a href="https://github.com/PXSYS13/chat_backup/releases/latest"><img src="https://img.shields.io/badge/Скачать_программу-7a2e3b?style=for-the-badge&logo=github&logoColor=white" alt="Скачать программу"></a>
 <a href="docs/INSTRUCTION.md"><img src="https://img.shields.io/badge/Инструкция_для_новичков-0f766e?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Инструкция для новичков"></a>
 <a href="https://pxsys13.github.io/chat_backup/"><img src="https://img.shields.io/badge/Сайт_проекта-4f46e5?style=for-the-badge" alt="Сайт проекта"></a>
-<a href="https://dalink.to/davronsv"><img src="https://img.shields.io/badge/Поддержать-ea580c?style=for-the-badge" alt="Поддержать"></a>
+<a href="https://dalink.to/davronsvv"><img src="https://img.shields.io/badge/Поддержать-ea580c?style=for-the-badge" alt="Поддержать"></a>
 
 <br>
 
@@ -354,7 +354,7 @@ python scripts/build_binary.py --clean --smoke-test --package-linux --arch-label
 ## Поддержать проект и связь
 
 - **Автор:** Дава ([PXSYS13](https://github.com/PXSYS13)) — автор проектов [Яндекс БК (`yadisk_backup`)](https://github.com/PXSYS13/yadisk_backup) и **«iCloud БК»**.
-- **Поддержать проект:** [DaLink](https://dalink.to/davronsv) · [Boosty](https://boosty.to/davronsv)
+- **Поддержать проект:** [DaLink](https://dalink.to/davronsvv) · [Boosty](https://boosty.to/davronsv)
 - **Telegram-канал автора:** [t.me/davronsv](https://t.me/davronsv)
 - **Сайт проекта:** [pxsys13.github.io/chat_backup](https://pxsys13.github.io/chat_backup/)
 - **Репозиторий и релизы:** [github.com/PXSYS13/chat_backup](https://github.com/PXSYS13/chat_backup)
