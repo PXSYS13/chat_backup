@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 import socket
+import threading
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -950,5 +951,59 @@ def test_invalid_file_upload_reports_russian_error_and_cleans_up(archive_env) ->
         assert "WhatsApp" in final_status["error"] or "Telegram" in final_status["error"]
         with mgr._lock:
             assert not mgr._uploads[uid].upload_dir.exists()
+    finally:
+        mgr.stop()
+
+
+def test_timer_that_fires_early_is_armed_again(archive_env) -> None:
+    """Windows до Python 3.13: шаг часов 15,6 мс, таймер может сработать чуть раньше срока."""
+    tmp_path, db, media_store = archive_env
+    mgr = pt.PhoneTransferManager(db, media_store, temp_root=tmp_path / ".tmp_phone")
+    try:
+        mgr.start(ip="127.0.0.1", ttl_seconds=60)
+        early = threading.Timer(0, mgr._on_ttl_expired)
+        early.daemon = True
+        with mgr._lock:
+            mgr._timer.cancel()
+            mgr._timer = early
+            mgr._expires_at = time.monotonic() + 0.2
+        early.start()
+        early.join(timeout=2)
+        assert mgr.get_status()["active"] is True  # раньше срока приём не закрываем
+
+        deadline = time.monotonic() + 5
+        while mgr.get_status()["active"] and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert mgr.get_status()["active"] is False
+    finally:
+        mgr.stop()
+
+
+def test_expired_link_is_refused_even_if_timer_is_late(archive_env) -> None:
+    tmp_path, db, media_store = archive_env
+    mgr = pt.PhoneTransferManager(db, media_store, temp_root=tmp_path / ".tmp_phone")
+    try:
+        st = mgr.start(ip="127.0.0.1", ttl_seconds=60)
+        path = "/phone/" + st["url"].rsplit("/phone/", 1)[1]
+        assert _http_request(st["port"], "GET", path)[0] == 200
+        with mgr._lock:
+            mgr._expires_at = time.monotonic() - 1
+        assert _http_request(st["port"], "GET", path)[0] in (403, 404, 410)
+    finally:
+        mgr.stop()
+
+
+def test_countdown_never_shows_more_than_the_ttl(archive_env, monkeypatch) -> None:
+    """Часы стоят на месте (один шаг Windows): остаток равен сроку, а не сроку плюс секунда."""
+    tmp_path, db, media_store = archive_env
+    mgr = pt.PhoneTransferManager(db, media_store, temp_root=tmp_path / ".tmp_phone")
+    try:
+        mgr.start(ip="127.0.0.1", ttl_seconds=600)
+        now = next(t for t in (500 + i * 0.0137 for i in range(30000)) if (t + 600.0) - t > 600.0)
+        with monkeypatch.context() as m:
+            m.setattr(pt.time, "monotonic", lambda: now)
+            with mgr._lock:
+                mgr._expires_at = now + 600.0
+                assert mgr._expires_in_locked() == 600
     finally:
         mgr.stop()
