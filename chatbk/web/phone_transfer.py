@@ -1102,9 +1102,19 @@ class PhoneTransferManager:
             self._interfaces_cached_at = time.monotonic()
             return [dict(item) for item in discovered]
 
+    def _expires_in_locked(self) -> int:
+        """Сколько целых секунд осталось. Не больше срока: (t + 600) - t в дробных числах
+        бывает чуть больше 600, и округление вверх показало бы 601."""
+        if not self._active or self._expires_at <= 0:
+            return 0
+        left = math.ceil(self._expires_at - time.monotonic())
+        return max(0, min(int(left), self._ttl_seconds))
+
     def _verify_token(self, provided_token: str) -> bool:
         with self._lock:
-            active_token = self._token if self._active else None
+            # Срок проверяем сами: сторожевой таймер мог опоздать (сон компьютера, нагрузка)
+            alive = self._active and time.monotonic() < self._expires_at
+            active_token = self._token if alive else None
         if not active_token or not provided_token:
             return False
         return hmac.compare_digest(
@@ -1116,11 +1126,7 @@ class PhoneTransferManager:
         with self._lock:
             active = self._active
             selected_ip = self._selected_ip or ""
-            expires_in = (
-                max(0, int(math.ceil(self._expires_at - time.monotonic())))
-                if active and self._expires_at > 0
-                else 0
-            )
+            expires_in = self._expires_in_locked()
             ttl_seconds = self._ttl_seconds
             cached_ifaces = [dict(item) for item in self._interfaces_cache]
 
@@ -1190,7 +1196,10 @@ class PhoneTransferManager:
             self._timer = None
         self._expires_at = time.monotonic() + ttl_float
         self._ttl_seconds = max(1, int(math.ceil(ttl_float)))
-        timer = threading.Timer(ttl_float, self._on_ttl_expired)
+        self._start_timer_locked(ttl_float)
+
+    def _start_timer_locked(self, delay: float) -> None:
+        timer = threading.Timer(delay, self._on_ttl_expired)
         timer.daemon = True
         timer.name = "chatbk-phone-ttl"
         self._timer = timer
@@ -1200,7 +1209,13 @@ class PhoneTransferManager:
         with self._lock:
             if not self._active:
                 return
-            if time.monotonic() + 0.01 < self._expires_at:
+            remaining = self._expires_at - time.monotonic()
+            if remaining > 0:
+                # Таймер сработал раньше срока: на Windows часы monotonic до Python 3.13
+                # идут шагами по 15,6 мс. Без нового таймера приём остался бы открытым.
+                # Так же выходит, если срок успели продлить, — тогда таймер уже новый
+                if self._timer is threading.current_thread():
+                    self._start_timer_locked(max(remaining, 0.02))
                 return
         self.stop()
 
@@ -1346,11 +1361,7 @@ class PhoneTransferManager:
         interfaces = self._get_interfaces(force=False)
         with self._lock:
             active = self._active
-            expires_in = (
-                max(0, int(math.ceil(self._expires_at - time.monotonic())))
-                if active and self._expires_at > 0
-                else 0
-            )
+            expires_in = self._expires_in_locked()
             uploads_list: list[dict[str, Any]] = []
             for uid in reversed(self._upload_order):
                 rec = self._uploads.get(uid)
