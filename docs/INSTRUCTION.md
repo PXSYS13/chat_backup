@@ -386,7 +386,7 @@
 ## 16. Обратная связь и поддержка автора
 
 - **Автор:** Дава ([PXSYS13](https://github.com/PXSYS13)) — автор проектов [Яндекс БК (`yadisk_backup`)](https://github.com/PXSYS13/yadisk_backup) и **«iCloud БК»**.
-- **Поддержать развитие проекта:** [DaLink](https://dalink.to/davronsv) · [Boosty](https://boosty.to/davronsv)
+- **Поддержать развитие проекта:** [DaLink](https://dalink.to/davronsvv) · [Boosty](https://boosty.to/davronsv)
 - **Telegram-канал автора:** [t.me/davronsv](https://t.me/davronsv)
 - **Репозиторий и обновления:** [github.com/PXSYS13/chat_backup](https://github.com/PXSYS13/chat_backup)
 - **Главная страница проекта:** [pxsys13.github.io/chat_backup](https://pxsys13.github.io/chat_backup/)

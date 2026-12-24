@@ -144,7 +144,7 @@ export function SupportModal({
             </button>
 
             <div className="pt-0.5 text-center font-mono text-[11.5px] text-ink-3 select-all">
-              dalink.to/davronsv
+              dalink.to/davronsvv
             </div>
           </div>
         </div>
