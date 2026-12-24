@@ -7,6 +7,7 @@ import {
   Plug,
   GitMerge,
   BarChart3,
+  CalendarHeart,
   Archive,
   Moon,
   Sun,
@@ -268,6 +269,7 @@ const READ: { id: Section; label: string; icon: React.ElementType }[] = [
   { id: 'favorites', label: 'Избранное', icon: Bookmark },
   { id: 'search', label: 'Поиск', icon: Search },
   { id: 'stats', label: 'Статистика', icon: BarChart3 },
+  { id: 'year', label: 'Итоги года', icon: CalendarHeart },
 ]
 
 const ADD: { id: Section; label: string; icon: React.ElementType }[] = [

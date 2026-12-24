@@ -1,7 +1,7 @@
 import React from 'react'
 import { ExternalLink, Heart, X } from 'lucide-react'
 
-export const DALINK_URL = 'https://dalink.to/davronsv'
+export const DALINK_URL = 'https://dalink.to/davronsvv'
 export const TELEGRAM_URL = 'https://t.me/davronsv'
 export const GITHUB_URL = 'https://github.com/PXSYS13/chat_backup'
 

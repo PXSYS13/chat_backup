@@ -5,6 +5,7 @@ export type Section =
   | 'favorites'
   | 'search'
   | 'stats'
+  | 'year'
   | 'import'
   | 'phone'
   | 'connections'

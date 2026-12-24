@@ -132,6 +132,19 @@ export function HomeScreen({
       <div className="mx-auto max-w-[1120px] px-5 pt-6 pb-14 sm:px-8 lg:px-10 lg:pt-9">
         <p className="text-[13px] text-ink-3">{home?.today_label || 'Сегодня'}</p>
 
+        {/* Итоги года нужны в декабре и январе, в остальное время они ждут в меню. */}
+        {[0, 11].includes(new Date().getMonth()) && (
+          <button
+            type="button"
+            data-testid="home-year-link"
+            onClick={() => onNavigate('year')}
+            className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-lg bg-accent-soft px-4 py-2.5 text-left text-[14px] font-medium text-accent transition-[filter] duration-150 hover:brightness-95"
+          >
+            <span>Итоги года в переписках готовы</span>
+            <ArrowRight size={16} aria-hidden="true" />
+          </button>
+        )}
+
         <div className="mt-6 grid gap-10 lg:grid-cols-[minmax(0,1fr)_320px] lg:gap-12">
           {/* В этот день — главное */}
           <section className="min-w-0">

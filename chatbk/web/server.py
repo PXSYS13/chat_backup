@@ -1660,6 +1660,23 @@ class _ChatBKRequestHandler(BaseHTTPRequestHandler):
                     self._send_json(HTTPStatus.OK, stats_data)
                     return
 
+        # --- API: итоги года ---
+        if method == "GET" and raw_path == "/api/year-summary":
+            from chatbk.core.year_summary import available_years, compute_year_summary, default_year
+
+            years = available_years(self.app.db)
+            known = {item["year"] for item in years}
+            year = _parse_optional_int(qget("year")) or default_year(years)
+            if year is not None and year not in known:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"За {year} год переписки нет."})
+                return
+            summary = None
+            if year is not None:
+                with_names = _parse_bool_param(qget("names"), default=False)
+                summary = compute_year_summary(self.app.db, year, include_names=with_names)
+            self._send_json(HTTPStatus.OK, {"years": years, "summary": summary})
+            return
+
         # --- API: полнотекстовый поиск ---
         if method == "GET" and raw_path == "/api/search":
             q = qget("q", "") or ""

@@ -50,7 +50,7 @@
         "codeRepository": "https://github.com/PXSYS13/chat_backup",
         "applicationCategory": "UtilitiesApplication",
         "operatingSystem": "Windows, macOS, Linux",
-        "softwareVersion": "0.1.0",
+        "softwareVersion": "0.2.0",
         "inLanguage": "ru",
         "isAccessibleForFree": true,
         "license": "https://opensource.org/licenses/MIT",
@@ -90,7 +90,8 @@
           "Передача экспортов разных платформ с iPhone и Android по домашнему Wi-Fi через QR-код с живым таймером",
           "Полнотекстовый поиск SQLite FTS5 с поддержкой ё/е, фильтров по платформе, автору, датам и типу вложений",
           "Объединение переписок из любых платформ с пропорциональной шкалой пересечения дат SpanBar и сопоставлением авторов",
-          "Подборки в «Избранном», выгрузка PDF-книги, статистика «По платформам» и портативный офлайн-архив HTML (file://)"
+          "Подборки в «Избранном», выгрузка PDF-книги, статистика «По платформам» и портативный офлайн-архив HTML (file://)",
+          "Итоги года в переписках: карточки PNG 1080×1920 и 1080×1350 без имён и телефонов, посчитанные на вашем компьютере"
         ]
       },
       {
@@ -629,6 +630,41 @@
       font-size: 0.94rem;
     }
 
+    /* Year in chats */
+    #year {
+      scroll-margin-top: 40px;
+    }
+
+    .year-cards {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 20px;
+    }
+
+    .year-cards img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: var(--radius-sm);
+      box-shadow: var(--shadow-md);
+    }
+
+    .year-steps {
+      max-width: 760px;
+      margin: 32px auto 0;
+      padding-left: 1.3em;
+      color: var(--text-secondary);
+    }
+
+    .year-steps li + li {
+      margin-top: 8px;
+    }
+
+    .year-cta {
+      margin: 24px 0 0;
+      text-align: center;
+    }
+
     /* Visual gallery */
     .gallery-grid {
       display: grid;
@@ -934,6 +970,7 @@
     /* Responsive */
     @media (max-width: 960px) {
       .features-grid,
+      .year-cards,
       .more-platforms-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
@@ -982,6 +1019,7 @@
       </a>
 
       <nav class="nav-links" aria-label="Разделы страницы">
+        <a href="#year">Итоги года</a>
         <a href="#features">Возможности</a>
         <a href="#gallery">Скриншоты</a>
         <a href="#export-guide">Как сделать экспорт</a>
@@ -1061,6 +1099,30 @@
             >
           </picture>
         </div>
+      </div>
+    </section>
+
+    <!-- Year in chats: сюда приходят по адресу с карточки -->
+    <section id="year" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>Итоги года в переписках</h2>
+          <p>Увидели такую карточку у друзей? Свои итоги посчитает Чат БК, прямо на вашем компьютере. Имён и телефонов на картинках нет.</p>
+        </div>
+        <div class="year-cards">
+          <img src="screenshots/year/year.png" width="720" height="900" loading="lazy" alt="21 000 сообщений за 2026 год, каждый месяц нарисован как волна голосового сообщения">
+          <img src="screenshots/year/rhythm.png" width="720" height="900" loading="lazy" alt="Чаще всего мы пишем после девяти вечера, волна по часам суток">
+          <img src="screenshots/year/people.png" width="720" height="900" loading="lazy" alt="Каждое третье сообщение в одной переписке, список чатов без имён">
+          <img src="screenshots/year/emoji.png" width="720" height="900" loading="lazy" alt="Смайлик года и ещё четыре любимых смайлика">
+        </div>
+        <ol class="year-steps">
+          <li>Скачайте Чат БК и откройте двойным кликом. Регистрация не нужна.</li>
+          <li>Добавьте экспорт чата из WhatsApp, Telegram, ВКонтакте или другого мессенджера. <a href="#export-guide">Как сделать экспорт</a></li>
+          <li>Откройте «Итоги года» и скачайте карточки для сторис или ленты.</li>
+        </ol>
+        <p class="year-cta">
+          <a class="btn btn-primary" href="https://github.com/PXSYS13/chat_backup/releases/latest">Скачать бесплатно</a>
+        </p>
       </div>
     </section>
 
@@ -1440,7 +1502,7 @@
           <div class="cta-row" style="margin-bottom: 0;">
             <a class="btn btn-primary" href="https://github.com/PXSYS13/chat_backup/releases/latest">Скачать последнюю версию</a>
             <a class="btn btn-secondary" href="https://github.com/PXSYS13/chat_backup/blob/main/docs/INSTRUCTION.md">Открыть инструкцию</a>
-            <a class="btn btn-secondary" href="https://dalink.to/davronsv">Поддержать проект</a>
+            <a class="btn btn-secondary" href="https://dalink.to/davronsvv">Поддержать проект</a>
           </div>
         </div>
       </div>
@@ -1451,14 +1513,15 @@
     <div class="container footer-grid">
       <div>
         <strong>Чат БК</strong> — автор Дава (<a href="https://github.com/PXSYS13">PXSYS13</a>), также автор <a href="https://github.com/PXSYS13/yadisk_backup">Яндекс БК (<code>yadisk_backup</code>)</a> и «iCloud БК».<br>
-        Лицензия <a href="https://github.com/PXSYS13/chat_backup/blob/main/LICENSE">MIT</a> © 2026.
+        Лицензия <a href="https://github.com/PXSYS13/chat_backup/blob/main/LICENSE">MIT</a> © 2026.<br>
+        Программа неофициальная и не связана с мессенджерами, которые поддерживает. WhatsApp, Instagram и Facebook принадлежат компании Meta, она признана в России экстремистской организацией и запрещена.
       </div>
       <div class="footer-links">
         <a href="https://github.com/PXSYS13/chat_backup">GitHub</a>
         <a href="https://github.com/PXSYS13/chat_backup/releases/latest">Releases</a>
         <a href="https://github.com/PXSYS13/chat_backup/blob/main/docs/INSTRUCTION.md">Инструкция</a>
         <a href="https://t.me/davronsv">Telegram @davronsv</a>
-        <a href="https://dalink.to/davronsv">DaLink</a>
+        <a href="https://dalink.to/davronsvv">DaLink</a>
         <a href="https://boosty.to/davronsv">Boosty</a>
       </div>
     </div>

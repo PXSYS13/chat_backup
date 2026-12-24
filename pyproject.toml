@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chatbk"
-version = "0.1.0"
+version = "0.2.0"
 description = "Чат БК — локальный мультиплатформенный архив, поиск, просмотр и автобэкап переписок"
 license = { file = "LICENSE" }
 authors = [
