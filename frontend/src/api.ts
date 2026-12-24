@@ -1,3 +1,4 @@
+import type { YearSummaryResponse } from './year/summary'
 import type {
   AppStatus,
   AuthorInfo,
@@ -235,6 +236,12 @@ function importFromPathImpl(path: string, sourceHint?: string, options?: ImportO
 
 export const api = {
   getStatus: () => apiJson<AppStatus>('/api/status'),
+  getYearSummary: (opts: { year: number | null; names: boolean }, signal?: AbortSignal) => {
+    const params = new URLSearchParams()
+    if (opts.year != null) params.set('year', String(opts.year))
+    if (opts.names) params.set('names', '1')
+    return apiJson<YearSummaryResponse>(`/api/year-summary?${params.toString()}`, { signal })
+  },
 
   getChats: fetchChatsImpl,
   fetchChats: fetchChatsImpl,

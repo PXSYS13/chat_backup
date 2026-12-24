@@ -35,6 +35,7 @@ import { MediaScreen } from './screens/MediaScreen'
 import { FavoritesScreen } from './screens/FavoritesScreen'
 import { SearchScreen } from './screens/SearchScreen'
 import { StatsScreen } from './screens/StatsScreen'
+import { YearScreen } from './screens/YearScreen'
 import { ImportScreen, type ImportTab } from './screens/ImportScreen'
 import { PhoneScreen } from './screens/PhoneScreen'
 import { ConnectionsScreen } from './screens/ConnectionsScreen'
@@ -543,6 +544,8 @@ export default function App() {
           }}
         />
       )}
+
+      {section === 'year' && <YearScreen onOpenImport={() => setSection('import')} />}
 
       {section === 'import' && (
         <ImportScreen

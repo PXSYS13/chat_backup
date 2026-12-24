@@ -3563,6 +3563,102 @@ class ArchiveDB:
             for r in rows
         ]
 
+    # --- Итоги года -------------------------------------------------------
+
+    def get_message_time_span(self, not_before: int) -> tuple[int, int] | None:
+        """Время первого и последнего сообщения, не считая дат раньше ``not_before``."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MIN(timestamp_utc), MAX(timestamp_utc) FROM messages WHERE timestamp_utc >= ?",
+                (int(not_before),),
+            ).fetchone()
+        return None if row is None or row[0] is None else (int(row[0]), int(row[1]))
+
+    @staticmethod
+    def _between_sql(
+        real: tuple[int, int],
+        wall: tuple[int, int],
+        wall_sources: Sequence[str],
+        skipped_types: Sequence[str],
+    ) -> tuple[str, str, list[Any]]:
+        """Условие «сообщение внутри периода» для двух видов времени.
+
+        ``real`` это границы для точных моментов, ``wall`` для времени, записанного с часов
+        человека без часового пояса. Возвращает выражение вида времени, условие и параметры.
+        """
+        marks = ",".join("?" for _ in wall_sources)
+        is_wall = f"(source_tz IS NULL AND source IN ({marks}))"
+        skipped = ",".join("?" for _ in skipped_types)
+        where = (
+            "timestamp_utc >= ? AND timestamp_utc < ? "
+            f"AND msg_type NOT IN ({skipped}) "
+            f"AND CASE WHEN {is_wall} THEN timestamp_utc >= ? AND timestamp_utc < ? "
+            "ELSE timestamp_utc >= ? AND timestamp_utc < ? END"
+        )
+        params: list[Any] = [
+            min(real[0], wall[0]), max(real[1], wall[1]), *skipped_types, *wall_sources, *wall, *real,
+        ]
+        return is_wall, where, params
+
+    def count_messages_between(
+        self,
+        real: tuple[int, int],
+        wall: tuple[int, int],
+        *,
+        wall_sources: Sequence[str],
+        skipped_types: Sequence[str],
+    ) -> int:
+        _is_wall, where, params = self._between_sql(real, wall, wall_sources, skipped_types)
+        with self._lock:
+            row = self._conn.execute(f"SELECT COUNT(*) FROM messages WHERE {where}", params).fetchone()
+        return int(row[0])
+
+    def iter_messages_between(
+        self,
+        real: tuple[int, int],
+        wall: tuple[int, int],
+        *,
+        wall_sources: Sequence[str],
+        skipped_types: Sequence[str],
+        batch_size: int = 5000,
+    ) -> Iterator[tuple[int, int, str, bool, str | None, str]]:
+        """Лёгкий проход по сообщениям периода: чат, время, источник, вид времени, медиа, текст."""
+        is_wall, where, params = self._between_sql(real, wall, wall_sources, skipped_types)
+        last_ts, last_id = min(real[0], wall[0]) - 1, -1
+        while True:
+            # Замок держим только на одну порцию, чтобы импорт и поиск не ждали весь подсчёт.
+            with self._lock:
+                rows = self._conn.execute(
+                    f"""
+                    SELECT id, chat_id, timestamp_utc, source, {is_wall},
+                           CASE WHEN media_kinds = '' THEN NULL ELSE media_json END, text
+                    FROM messages
+                    WHERE (timestamp_utc, id) > (?, ?) AND {where}
+                    ORDER BY timestamp_utc, id
+                    LIMIT ?
+                    """,
+                    [*wall_sources, last_ts, last_id, *params, int(batch_size)],
+                ).fetchall()
+            for row in rows:
+                yield int(row[1]), int(row[2]), str(row[3]), bool(row[4]), row[5], row[6] or ""
+            if len(rows) < batch_size:
+                return
+            last_ts, last_id = int(rows[-1][2]), int(rows[-1][0])
+
+    def get_chat_group_info(self) -> dict[int, tuple[str, str, str]]:
+        """Для каждого чата: ключ (объединённые чаты дают один ключ), название, вид."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT c.id, c.merged_group_id, COALESCE(g.title, c.title), c.chat_type
+                FROM chats c LEFT JOIN merged_groups g ON g.id = c.merged_group_id
+                """
+            ).fetchall()
+        return {
+            int(r[0]): (f"g:{r[1]}" if r[1] is not None else f"c:{r[0]}", str(r[2]), str(r[3]))
+            for r in rows
+        }
+
     def get_custom_platform_map(self) -> dict[str, PlatformMeta]:
         custom_list = self.list_custom_platforms()
         return {
